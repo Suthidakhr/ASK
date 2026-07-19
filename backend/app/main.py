@@ -1,8 +1,22 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.routers import daily_brief, news, market, trends, webhooks
+from app.services.daily_brief_store import daily_brief_store
+from app.services.market_snapshot_store import market_snapshot_store
+from app.services.mock_data import DAILY_BRIEF_DATA, MARKET_SNAPSHOT_DATA
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    daily_brief_store.upsert(DAILY_BRIEF_DATA)
+    market_snapshot_store.set(MARKET_SNAPSHOT_DATA)
+    yield
+
 
 app = FastAPI(
+    lifespan=lifespan,
     title="ASK API",
     description="ASK (Aware Signals & Knowledge) — From news to understanding. AI financial research companion for Thai retail investors.",
     version="1.0.0",
