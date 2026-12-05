@@ -10,6 +10,7 @@
 | [n8n-setup.md](./n8n-setup.md) | Configure the five n8n workflows (cron, payloads, secrets) |
 | [e2e-validation.md](./e2e-validation.md) | Verify the full pipeline end to end |
 | [ai-quality-checklist.md](./ai-quality-checklist.md) | Spot-check the quality of Claude's analysis |
+| [debugging-guide-go.md](./debugging-guide-go.md) | Run, log-trace and debug the v2 Go backend (`backend-go/`): Delve, single tests, stack traces, Go-vs-Java gotchas, one chapter per v2 epic |
 
 ## Planning & delivery (BMAD artifacts)
 
