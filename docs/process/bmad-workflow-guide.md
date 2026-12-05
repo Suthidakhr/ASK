@@ -262,7 +262,7 @@ After all that planning work, it's tempting to skip the readiness check. Don't. 
 
 **Agent:** `bmad-agent-tech-writer` (Paige)
 **Input:** All planning artifacts + codebase
-**Output:** `README.md`, `docs/bmad-workflow-guide.md` (this document)
+**Output:** `README.md`, `docs/process/bmad-workflow-guide.md` (this document)
 
 Paige transforms the planning artifacts into developer-facing documentation. The README rewrite took the project from a one-sentence placeholder to a complete developer reference with an architecture diagram, data flow sequences, critical implementation rules with code examples, and a feature status table.
 

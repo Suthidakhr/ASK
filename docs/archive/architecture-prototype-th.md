@@ -1,3 +1,7 @@
+> **📦 Archived — เอกสารนี้เป็นแผน architecture ช่วงต้นแบบ (ก่อนเริ่ม BMAD) ไม่ตรงกับระบบปัจจุบันแล้ว**
+> endpoint, โครงสร้างไฟล์ และ workflow หลายจุดเปลี่ยนไป — ดูของปัจจุบันที่ [`docs/architecture.md`](../architecture.md)
+> เก็บไว้เพื่อดูพัฒนาการของโปรเจคเท่านั้น
+
 # ASK (Aware Signals & Knowledge) — Technical Architecture
 
 > AI Financial Research Companion | From news to understanding. | หลักการทำงานและการเชื่อมต่อระบบ
@@ -90,7 +94,7 @@ const script = document.createElement("script");
 script.type = "module";
 script.innerHTML = `
   import { createChat } from 'https://cdn.jsdelivr.net/npm/@n8n/chat/dist/chat.bundle.es.js';
-  createChat({ webhookUrl: 'https://stdkn.app.n8n.cloud/webhook/596bf97f-...' });
+  createChat({ webhookUrl: process.env.NEXT_PUBLIC_N8N_CHAT_URL });
 `;
 document.body.appendChild(script);
 ```
@@ -231,7 +235,7 @@ app.add_middleware(
 ### Chat Webhook (เชื่อมแล้ว ✓)
 
 ```
-Webhook URL: https://stdkn.app.n8n.cloud/webhook/596bf97f-155d-4b22-a964-669953f19238/chat
+Webhook URL: ตั้งค่าใน frontend/.env.local → NEXT_PUBLIC_N8N_CHAT_URL
 
 Flow:
 User พิมพ์ใน Chat Widget
