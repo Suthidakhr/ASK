@@ -1,0 +1,37 @@
+{
+  "case": "market-sectors",
+  "request": {
+    "method": "GET",
+    "path": "/market/sectors",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": [
+      {
+        "sector_name": "พลังงาน",
+        "change_pct": 1.25,
+        "direction": "positive",
+        "top_article_id": "news-002",
+        "updated_at": "2026-06-22T02:45:00Z"
+      },
+      {
+        "sector_name": "ธนาคาร",
+        "change_pct": -0.4,
+        "direction": "negative",
+        "top_article_id": null,
+        "updated_at": "2026-06-22T02:45:00Z"
+      },
+      {
+        "sector_name": "เทคโนโลยี",
+        "change_pct": 0.0,
+        "direction": "neutral",
+        "top_article_id": "news-004",
+        "updated_at": "2026-06-22T02:45:00Z"
+      }
+    ]
+  }
+}

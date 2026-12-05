@@ -1,0 +1,27 @@
+{
+  "case": "webhook-news-ingest-duplicate-url",
+  "request": {
+    "method": "POST",
+    "path": "/webhooks/news-ingest",
+    "body": {
+      "headline": "หัวข้อใหม่ แต่ URL เดิม",
+      "source": "Bangkok Post",
+      "source_url": "https://www.bangkokpost.com/business/fixture-bot-holds-rate",
+      "published_at": "2026-06-21T16:00:00+07:00",
+      "category": "ดอกเบี้ยโลก",
+      "content": "เนื้อหาใหม่ที่ไม่ซ้ำ",
+      "summary": "กนง. คงดอกเบี้ยตามคาด",
+      "featured": false
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "event_id": "8d20ea6f-95b3-4d2c-9fed-8e47a9053cb6",
+      "status": "duplicate"
+    }
+  }
+}

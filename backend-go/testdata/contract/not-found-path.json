@@ -1,0 +1,17 @@
+{
+  "case": "not-found-path",
+  "request": {
+    "method": "GET",
+    "path": "/no-such-path",
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Not Found"
+    }
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "case": "market-indices",
+  "request": {
+    "method": "GET",
+    "path": "/market/indices",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": [
+      {
+        "name": "SET Index",
+        "symbol": "SET",
+        "price": 1384.52,
+        "change": 8.21,
+        "change_pct": 0.6,
+        "market": "ตลาดหลักทรัพย์ไทย"
+      },
+      {
+        "name": "S&P 500",
+        "symbol": "SPX",
+        "price": 5541.2,
+        "change": 24.1,
+        "change_pct": 0.44,
+        "market": "ตลาดหุ้นสหรัฐฯ"
+      },
+      {
+        "name": "Hang Seng",
+        "symbol": "HSI",
+        "price": 18472.3,
+        "change": 312.4,
+        "change_pct": 1.72,
+        "market": "ตลาดฮ่องกง"
+      },
+      {
+        "name": "Nikkei 225",
+        "symbol": "NKY",
+        "price": 38947.0,
+        "change": -124.5,
+        "change_pct": -0.32,
+        "market": "ตลาดญี่ปุ่น"
+      },
+      {
+        "name": "Gold Spot",
+        "symbol": "XAUUSD",
+        "price": 2389.8,
+        "change": -12.3,
+        "change_pct": -0.51,
+        "market": "USD/oz"
+      },
+      {
+        "name": "USD/THB",
+        "symbol": "USDTHB",
+        "price": 36.42,
+        "change": -0.08,
+        "change_pct": -0.22,
+        "market": "อัตราแลกเปลี่ยน"
+      }
+    ]
+  }
+}

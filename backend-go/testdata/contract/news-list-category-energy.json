@@ -1,0 +1,73 @@
+{
+  "case": "news-list-category-energy",
+  "request": {
+    "method": "GET",
+    "path": "/news/?category=%E0%B8%9E%E0%B8%A5%E0%B8%B1%E0%B8%87%E0%B8%87%E0%B8%B2%E0%B8%99",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "items": [
+        {
+          "id": "news-002",
+          "headline": "OPEC+ ประกาศยืดการลดกำลังผลิต 2.2 ล้านบาร์เรล/วัน ถึงสิ้นปี — น้ำมันดิบพุ่ง 2.1%",
+          "summary": "กลุ่ม OPEC+ มีมติขยายเวลาลดกำลังผลิตน้ำมันดิบสมัครใจ 2.2 ล้านบาร์เรลต่อวันออกไปถึงสิ้นปี 2025 ราคา Brent Crude พุ่งขึ้นแตะ $86.40 ต่อบาร์เรล",
+          "source_url": "https://www.reuters.com/business/energy/opec-extends-output-cuts-2025",
+          "content": "กลุ่ม OPEC+ มีมติขยายเวลาลดกำลังผลิตน้ำมันดิบสมัครใจ 2.2 ล้านบาร์เรลต่อวันออกไปถึงสิ้นปี 2025 ราคา Brent Crude พุ่งขึ้นแตะ $86.40 ต่อบาร์เรล สูงสุดในรอบ 3 เดือน ซาอุดีอาระเบียและรัสเซียยืนยันจะรักษาระดับการลดผลิตต่อเนื่อง แม้ราคาน้ำมันสูงขึ้นจะกดดันต้นทุนกลุ่มสายการบินและโรงงาน",
+          "category": "พลังงาน",
+          "published_at": "2026-06-21T22:00:00Z",
+          "source": "Reuters",
+          "ai_analysis": {
+            "summary": "ผลบวกชัดเจนต่อหุ้นกลุ่มพลังงานไทย โดยเฉพาะ PTT, PTTEP และ TOP ที่ราคาน้ำมันดิบสูงขึ้นช่วยเพิ่ม margin แต่ต้องระวังผลกระทบต้นทุนต่อกลุ่มสายการบินและโรงพยาบาล",
+            "affected_sectors": [
+              "พลังงาน",
+              "สายการบิน"
+            ],
+            "affected_stocks": [
+              "PTTEP",
+              "TOP",
+              "PTT",
+              "AAV",
+              "THAI"
+            ],
+            "sentiment": "neutral",
+            "analysis_at": "2026-06-21T22:15:00Z"
+          },
+          "stock_impacts": [
+            {
+              "symbol": "PTTEP",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "TOP",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "PTT",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "AAV",
+              "direction": "negative",
+              "reason": null
+            },
+            {
+              "symbol": "THAI",
+              "direction": "negative",
+              "reason": null
+            }
+          ],
+          "featured": false
+        }
+      ],
+      "last_updated": "2026-06-21T22:00:00Z"
+    }
+  }
+}

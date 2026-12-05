@@ -1,0 +1,74 @@
+{
+  "case": "news-list-category-global-markets",
+  "request": {
+    "method": "GET",
+    "path": "/news/?category=%E0%B8%95%E0%B8%A5%E0%B8%B2%E0%B8%94%E0%B9%82%E0%B8%A5%E0%B8%81",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "items": [
+        {
+          "id": "news-005",
+          "headline": "จีนปล่อย stimulus package ใหม่ 1 ล้านล้านหยวน กระตุ้นอสังหาฯ และการบริโภค",
+          "summary": "รัฐบาลจีนประกาศมาตรการกระตุ้นเศรษฐกิจรอบใหม่มูลค่า 1 ล้านล้านหยวน โฟกัสภาคอสังหาริมทรัพย์ การบริโภคในประเทศ และโครงสร้างพื้นฐานสีเขียว",
+          "source_url": "https://www.ft.com/content/china-stimulus-package-2025",
+          "content": "รัฐบาลจีนประกาศมาตรการกระตุ้นเศรษฐกิจรอบใหม่มูลค่า 1 ล้านล้านหยวน โฟกัสภาคอสังหาริมทรัพย์ การบริโภคในประเทศ และโครงสร้างพื้นฐานสีเขียว คาดนักท่องเที่ยวจีน +18% H2 กลุ่มค้าปลีก โรงแรม และสนามบินไทยได้รับประโยชน์สูงสุด รวมถึงกลุ่มส่งออกอาหารและสินค้าเกษตร",
+          "category": "ตลาดโลก",
+          "published_at": "2026-06-22T02:00:00Z",
+          "source": "Financial Times",
+          "ai_analysis": {
+            "summary": "ผลบวกต่อการส่งออกไทยไปจีนและท่องเที่ยว คาดนักท่องเที่ยวจีน +18% H2 กลุ่มค้าปลีกและโรงแรมได้ประโยชน์สูงสุด",
+            "affected_sectors": [
+              "ท่องเที่ยว",
+              "ค้าปลีก",
+              "ส่งออก"
+            ],
+            "affected_stocks": [
+              "AOT",
+              "MINT",
+              "ERW",
+              "TU",
+              "IVL"
+            ],
+            "sentiment": "bullish",
+            "analysis_at": "2026-06-22T02:15:00Z"
+          },
+          "stock_impacts": [
+            {
+              "symbol": "AOT",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "MINT",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "ERW",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "TU",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "IVL",
+              "direction": "positive",
+              "reason": null
+            }
+          ],
+          "featured": false
+        }
+      ],
+      "last_updated": "2026-06-22T02:00:00Z"
+    }
+  }
+}

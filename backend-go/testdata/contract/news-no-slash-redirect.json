@@ -1,0 +1,15 @@
+{
+  "case": "news-no-slash-redirect",
+  "request": {
+    "method": "GET",
+    "path": "/news",
+    "body": null
+  },
+  "response": {
+    "status": 307,
+    "headers": {
+      "location": "http://localhost:8000/news/"
+    },
+    "body": null
+  }
+}

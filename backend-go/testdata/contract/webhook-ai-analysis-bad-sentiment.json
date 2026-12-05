@@ -1,0 +1,42 @@
+{
+  "case": "webhook-ai-analysis-bad-sentiment",
+  "request": {
+    "method": "POST",
+    "path": "/webhooks/ai-analysis",
+    "body": {
+      "news_id": "8d20ea6f-95b3-4d2c-9fed-8e47a9053cb6",
+      "summary": "ค่า sentiment ไม่ถูกต้อง",
+      "affected_sectors": [
+        "ธนาคาร"
+      ],
+      "affected_stocks": [
+        "KBANK",
+        "SCB"
+      ],
+      "sentiment": "very-bullish",
+      "analysis_at": "2026-06-22T02:30:00Z"
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": [
+        {
+          "type": "literal_error",
+          "loc": [
+            "body",
+            "sentiment"
+          ],
+          "msg": "Input should be 'bullish', 'bearish' or 'neutral'",
+          "input": "very-bullish",
+          "ctx": {
+            "expected": "'bullish', 'bearish' or 'neutral'"
+          }
+        }
+      ]
+    }
+  }
+}

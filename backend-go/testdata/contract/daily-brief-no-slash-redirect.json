@@ -1,0 +1,15 @@
+{
+  "case": "daily-brief-no-slash-redirect",
+  "request": {
+    "method": "GET",
+    "path": "/daily-brief",
+    "body": null
+  },
+  "response": {
+    "status": 307,
+    "headers": {
+      "location": "http://localhost:8000/daily-brief/"
+    },
+    "body": null
+  }
+}

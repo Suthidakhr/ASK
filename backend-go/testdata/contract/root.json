@@ -1,0 +1,19 @@
+{
+  "case": "root",
+  "request": {
+    "method": "GET",
+    "path": "/",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "service": "ASK API",
+      "version": "1.0.0",
+      "status": "ok"
+    }
+  }
+}

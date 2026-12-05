@@ -1,0 +1,73 @@
+{
+  "case": "news-item-seed",
+  "request": {
+    "method": "GET",
+    "path": "/news/news-001",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "id": "news-001",
+      "headline": "เฟดส่งสัญญาณลดดอกเบี้ย 2 ครั้งในปี 2025 หลังเงินเฟ้อ CPI ชะลอตัวดีกว่าคาด",
+      "summary": "ธนาคารกลางสหรัฐฯ (Fed) แสดงสัญญาณชัดเจนถึงแนวโน้มลดอัตราดอกเบี้ย 2 ครั้งในปีนี้ หลังดัชนี CPI เดือนพฤษภาคมอยู่ที่ 3.1% ต่ำกว่าที่ตลาดคาดไว้ที่ 3.3% ส่งผลบวกต่อตลาดหุ้นและตราสารหนี้ทั่วโลก",
+      "source_url": "https://www.bloomberg.com/news/articles/fed-rate-cut-signal-2025",
+      "content": "ธนาคารกลางสหรัฐฯ (Fed) แสดงสัญญาณชัดเจนถึงแนวโน้มลดอัตราดอกเบี้ย 2 ครั้งในปีนี้ หลังดัชนี CPI เดือนพฤษภาคมอยู่ที่ 3.1% ต่ำกว่าที่ตลาดคาดไว้ที่ 3.3% ตลาดคาดการณ์การลดดอกเบี้ยครั้งแรกในเดือนกันยายน โดยมีโอกาส 72% ตาม CME FedWatch ค่าเงินบาทแข็งค่าจาก capital inflow และตลาดหุ้นทั่วโลกตอบรับเชิงบวก",
+      "category": "ดอกเบี้ยโลก",
+      "published_at": "2026-06-21T21:00:00Z",
+      "source": "Bloomberg",
+      "ai_analysis": {
+        "summary": "สัญญาณบวกที่ชัดเจน: ดอกเบี้ยขาลงหนุนตลาดหุ้นโดยรวม โดยเฉพาะกลุ่มที่มี P/E สูงและหุ้นปันผลสม่ำเสมอ กลุ่มธนาคารไทยอาจถูกกดดันระยะสั้น แต่หุ้นอสังหาฯ และสาธารณูปโภคได้รับผลบวก",
+        "affected_sectors": [
+          "อสังหาฯ",
+          "สาธารณูปโภค",
+          "ธนาคาร"
+        ],
+        "affected_stocks": [
+          "SPALI",
+          "LH",
+          "EGCO",
+          "RATCH"
+        ],
+        "sentiment": "bullish",
+        "analysis_at": "2026-06-21T21:15:00Z"
+      },
+      "stock_impacts": [
+        {
+          "symbol": "SPALI",
+          "direction": "positive",
+          "reason": null
+        },
+        {
+          "symbol": "LH",
+          "direction": "positive",
+          "reason": null
+        },
+        {
+          "symbol": "EGCO",
+          "direction": "positive",
+          "reason": null
+        },
+        {
+          "symbol": "RATCH",
+          "direction": "positive",
+          "reason": null
+        },
+        {
+          "symbol": "KBANK",
+          "direction": "neutral",
+          "reason": null
+        },
+        {
+          "symbol": "SCB",
+          "direction": "neutral",
+          "reason": null
+        }
+      ],
+      "featured": true
+    }
+  }
+}

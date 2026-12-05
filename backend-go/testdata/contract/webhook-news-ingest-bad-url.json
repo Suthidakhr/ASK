@@ -1,0 +1,39 @@
+{
+  "case": "webhook-news-ingest-bad-url",
+  "request": {
+    "method": "POST",
+    "path": "/webhooks/news-ingest",
+    "body": {
+      "headline": "ธปท. คงดอกเบี้ยนโยบายที่ 2.00%",
+      "source": "Bangkok Post",
+      "source_url": "ftp://www.example.com/fixture-bad-url",
+      "published_at": "2026-06-21T16:00:00+07:00",
+      "category": "ดอกเบี้ยโลก",
+      "content": "คณะกรรมการนโยบายการเงินมีมติคงอัตราดอกเบี้ยนโยบายไว้ที่ร้อยละ 2.00 ต่อปี",
+      "summary": "กนง. คงดอกเบี้ยตามคาด",
+      "featured": false
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": [
+        {
+          "type": "value_error",
+          "loc": [
+            "body",
+            "source_url"
+          ],
+          "msg": "Value error, source_url must be a valid HTTP or HTTPS URL",
+          "input": "ftp://www.example.com/fixture-bad-url",
+          "ctx": {
+            "error": {}
+          }
+        }
+      ]
+    }
+  }
+}

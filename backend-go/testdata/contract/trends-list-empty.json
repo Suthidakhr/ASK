@@ -1,0 +1,15 @@
+{
+  "case": "trends-list-empty",
+  "request": {
+    "method": "GET",
+    "path": "/trends/",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": []
+  }
+}

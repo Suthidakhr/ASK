@@ -1,0 +1,29 @@
+{
+  "case": "webhook-ai-analysis-not-found",
+  "request": {
+    "method": "POST",
+    "path": "/webhooks/ai-analysis",
+    "body": {
+      "news_id": "does-not-exist",
+      "summary": "ไม่มีข่าวนี้",
+      "affected_sectors": [
+        "ธนาคาร"
+      ],
+      "affected_stocks": [
+        "KBANK",
+        "SCB"
+      ],
+      "sentiment": "neutral",
+      "analysis_at": "2026-06-22T02:30:00Z"
+    }
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "News item not found"
+    }
+  }
+}

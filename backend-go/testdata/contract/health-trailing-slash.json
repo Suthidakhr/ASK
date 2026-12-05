@@ -1,0 +1,15 @@
+{
+  "case": "health-trailing-slash",
+  "request": {
+    "method": "GET",
+    "path": "/health/",
+    "body": null
+  },
+  "response": {
+    "status": 307,
+    "headers": {
+      "location": "http://localhost:8000/health"
+    },
+    "body": null
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "case": "news-item-attached",
+  "request": {
+    "method": "GET",
+    "path": "/news/8d20ea6f-95b3-4d2c-9fed-8e47a9053cb6",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "id": "8d20ea6f-95b3-4d2c-9fed-8e47a9053cb6",
+      "headline": "ธปท. คงดอกเบี้ยนโยบายที่ 2.00%",
+      "summary": "กนง. คงดอกเบี้ยตามคาด",
+      "source_url": "https://www.bangkokpost.com/business/fixture-bot-holds-rate",
+      "content": "คณะกรรมการนโยบายการเงินมีมติคงอัตราดอกเบี้ยนโยบายไว้ที่ร้อยละ 2.00 ต่อปี",
+      "category": "ดอกเบี้ยโลก",
+      "published_at": "2026-06-21T16:00:00+07:00",
+      "source": "Bangkok Post",
+      "ai_analysis": {
+        "summary": "ดอกเบี้ยคงที่ หนุนส่วนต่างดอกเบี้ยของธนาคาร",
+        "affected_sectors": [
+          "ธนาคาร"
+        ],
+        "affected_stocks": [
+          "KBANK",
+          "SCB"
+        ],
+        "sentiment": "neutral",
+        "analysis_at": "2026-06-22T02:30:00Z"
+      },
+      "stock_impacts": [],
+      "featured": false
+    }
+  }
+}

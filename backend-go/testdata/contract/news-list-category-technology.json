@@ -1,0 +1,66 @@
+{
+  "case": "news-list-category-technology",
+  "request": {
+    "method": "GET",
+    "path": "/news/?category=%E0%B9%80%E0%B8%97%E0%B8%84%E0%B9%82%E0%B8%99%E0%B9%82%E0%B8%A5%E0%B8%A2%E0%B8%B5",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "items": [
+        {
+          "id": "news-004",
+          "headline": "NVIDIA ทุบสถิติรายได้ Q2 แตะ $35.1B โตกว่า 122% YoY — AI Chip demand ยังแกร่ง",
+          "summary": "NVIDIA รายงานผลประกอบการไตรมาส 2 ด้วยรายได้ $35.1 พันล้านดอลลาร์ เกินประมาณการนักวิเคราะห์ที่ $33.7B กำไรสุทธิโต 168% YoY",
+          "source_url": "https://www.cnbc.com/2025/08/28/nvidia-earnings-q2-2025.html",
+          "content": "NVIDIA รายงานผลประกอบการไตรมาส 2 ด้วยรายได้ $35.1 พันล้านดอลลาร์ เกินประมาณการนักวิเคราะห์ที่ $33.7B กำไรสุทธิโต 168% YoY ขับเคลื่อนจาก Data Center segment ที่โต 154% จากความต้องการ GPU สำหรับ AI training มีการประกาศ Blackwell architecture รุ่นใหม่ และ guidance Q3 สูงกว่าคาด",
+          "category": "เทคโนโลยี",
+          "published_at": "2026-06-22T00:00:00Z",
+          "source": "CNBC",
+          "ai_analysis": {
+            "summary": "ส่งผลบวกต่อความเชื่อมั่นตลาด Semiconductor โดยรวม กลุ่มไทยที่ได้รับอานิสงส์คือ Delta Electronics และกลุ่ม EMS อย่าง HANA",
+            "affected_sectors": [
+              "เทคโนโลยี",
+              "อิเล็กทรอนิกส์"
+            ],
+            "affected_stocks": [
+              "DELTA",
+              "HANA",
+              "KCE"
+            ],
+            "sentiment": "bullish",
+            "analysis_at": "2026-06-22T00:15:00Z"
+          },
+          "stock_impacts": [
+            {
+              "symbol": "DELTA",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "HANA",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "KCE",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "INSET",
+              "direction": "neutral",
+              "reason": null
+            }
+          ],
+          "featured": false
+        }
+      ],
+      "last_updated": "2026-06-22T00:00:00Z"
+    }
+  }
+}

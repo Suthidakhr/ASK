@@ -1,0 +1,15 @@
+{
+  "case": "market-sectors-empty",
+  "request": {
+    "method": "GET",
+    "path": "/market/sectors",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": []
+  }
+}

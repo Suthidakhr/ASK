@@ -1,0 +1,138 @@
+{
+  "case": "trends-item-active",
+  "request": {
+    "method": "GET",
+    "path": "/trends/theme-fed-energy",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "theme_id": "theme-fed-energy",
+      "name": "ดอกเบี้ยเฟดกับราคาพลังงาน",
+      "description": "สัญญาณลดดอกเบี้ยของเฟดและการขยายเวลาลดกำลังการผลิตของโอเปกพลัส",
+      "overall_sentiment": "bullish",
+      "article_count": 2,
+      "last_article_at": "2026-06-22T00:00:00Z",
+      "created_at": "2026-06-21T22:00:00Z",
+      "constituent_articles": [
+        {
+          "id": "news-002",
+          "headline": "OPEC+ ประกาศยืดการลดกำลังผลิต 2.2 ล้านบาร์เรล/วัน ถึงสิ้นปี — น้ำมันดิบพุ่ง 2.1%",
+          "summary": "กลุ่ม OPEC+ มีมติขยายเวลาลดกำลังผลิตน้ำมันดิบสมัครใจ 2.2 ล้านบาร์เรลต่อวันออกไปถึงสิ้นปี 2025 ราคา Brent Crude พุ่งขึ้นแตะ $86.40 ต่อบาร์เรล",
+          "source_url": "https://www.reuters.com/business/energy/opec-extends-output-cuts-2025",
+          "content": "กลุ่ม OPEC+ มีมติขยายเวลาลดกำลังผลิตน้ำมันดิบสมัครใจ 2.2 ล้านบาร์เรลต่อวันออกไปถึงสิ้นปี 2025 ราคา Brent Crude พุ่งขึ้นแตะ $86.40 ต่อบาร์เรล สูงสุดในรอบ 3 เดือน ซาอุดีอาระเบียและรัสเซียยืนยันจะรักษาระดับการลดผลิตต่อเนื่อง แม้ราคาน้ำมันสูงขึ้นจะกดดันต้นทุนกลุ่มสายการบินและโรงงาน",
+          "category": "พลังงาน",
+          "published_at": "2026-06-21T22:00:00Z",
+          "source": "Reuters",
+          "ai_analysis": {
+            "summary": "ผลบวกชัดเจนต่อหุ้นกลุ่มพลังงานไทย โดยเฉพาะ PTT, PTTEP และ TOP ที่ราคาน้ำมันดิบสูงขึ้นช่วยเพิ่ม margin แต่ต้องระวังผลกระทบต้นทุนต่อกลุ่มสายการบินและโรงพยาบาล",
+            "affected_sectors": [
+              "พลังงาน",
+              "สายการบิน"
+            ],
+            "affected_stocks": [
+              "PTTEP",
+              "TOP",
+              "PTT",
+              "AAV",
+              "THAI"
+            ],
+            "sentiment": "neutral",
+            "analysis_at": "2026-06-21T22:15:00Z"
+          },
+          "stock_impacts": [
+            {
+              "symbol": "PTTEP",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "TOP",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "PTT",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "AAV",
+              "direction": "negative",
+              "reason": null
+            },
+            {
+              "symbol": "THAI",
+              "direction": "negative",
+              "reason": null
+            }
+          ],
+          "featured": false
+        },
+        {
+          "id": "news-001",
+          "headline": "เฟดส่งสัญญาณลดดอกเบี้ย 2 ครั้งในปี 2025 หลังเงินเฟ้อ CPI ชะลอตัวดีกว่าคาด",
+          "summary": "ธนาคารกลางสหรัฐฯ (Fed) แสดงสัญญาณชัดเจนถึงแนวโน้มลดอัตราดอกเบี้ย 2 ครั้งในปีนี้ หลังดัชนี CPI เดือนพฤษภาคมอยู่ที่ 3.1% ต่ำกว่าที่ตลาดคาดไว้ที่ 3.3% ส่งผลบวกต่อตลาดหุ้นและตราสารหนี้ทั่วโลก",
+          "source_url": "https://www.bloomberg.com/news/articles/fed-rate-cut-signal-2025",
+          "content": "ธนาคารกลางสหรัฐฯ (Fed) แสดงสัญญาณชัดเจนถึงแนวโน้มลดอัตราดอกเบี้ย 2 ครั้งในปีนี้ หลังดัชนี CPI เดือนพฤษภาคมอยู่ที่ 3.1% ต่ำกว่าที่ตลาดคาดไว้ที่ 3.3% ตลาดคาดการณ์การลดดอกเบี้ยครั้งแรกในเดือนกันยายน โดยมีโอกาส 72% ตาม CME FedWatch ค่าเงินบาทแข็งค่าจาก capital inflow และตลาดหุ้นทั่วโลกตอบรับเชิงบวก",
+          "category": "ดอกเบี้ยโลก",
+          "published_at": "2026-06-21T21:00:00Z",
+          "source": "Bloomberg",
+          "ai_analysis": {
+            "summary": "สัญญาณบวกที่ชัดเจน: ดอกเบี้ยขาลงหนุนตลาดหุ้นโดยรวม โดยเฉพาะกลุ่มที่มี P/E สูงและหุ้นปันผลสม่ำเสมอ กลุ่มธนาคารไทยอาจถูกกดดันระยะสั้น แต่หุ้นอสังหาฯ และสาธารณูปโภคได้รับผลบวก",
+            "affected_sectors": [
+              "อสังหาฯ",
+              "สาธารณูปโภค",
+              "ธนาคาร"
+            ],
+            "affected_stocks": [
+              "SPALI",
+              "LH",
+              "EGCO",
+              "RATCH"
+            ],
+            "sentiment": "bullish",
+            "analysis_at": "2026-06-21T21:15:00Z"
+          },
+          "stock_impacts": [
+            {
+              "symbol": "SPALI",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "LH",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "EGCO",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "RATCH",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "KBANK",
+              "direction": "neutral",
+              "reason": null
+            },
+            {
+              "symbol": "SCB",
+              "direction": "neutral",
+              "reason": null
+            }
+          ],
+          "featured": true
+        }
+      ]
+    }
+  }
+}

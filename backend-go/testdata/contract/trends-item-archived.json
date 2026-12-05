@@ -1,0 +1,17 @@
+{
+  "case": "trends-item-archived",
+  "request": {
+    "method": "GET",
+    "path": "/trends/theme-old-infrastructure",
+    "body": null
+  },
+  "response": {
+    "status": 410,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Theme archived"
+    }
+  }
+}

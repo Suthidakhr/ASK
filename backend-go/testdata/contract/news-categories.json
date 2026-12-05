@@ -1,0 +1,23 @@
+{
+  "case": "news-categories",
+  "request": {
+    "method": "GET",
+    "path": "/news/categories",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "categories": [
+        "ดอกเบี้ยโลก",
+        "ตลาดโลก",
+        "พลังงาน",
+        "หุ้นไทย",
+        "เทคโนโลยี"
+      ]
+    }
+  }
+}

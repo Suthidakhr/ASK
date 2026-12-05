@@ -1,0 +1,15 @@
+{
+  "case": "trends-no-slash-redirect",
+  "request": {
+    "method": "GET",
+    "path": "/trends",
+    "body": null
+  },
+  "response": {
+    "status": 307,
+    "headers": {
+      "location": "http://localhost:8000/trends/"
+    },
+    "body": null
+  }
+}

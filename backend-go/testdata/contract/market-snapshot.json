@@ -1,0 +1,118 @@
+{
+  "case": "market-snapshot",
+  "request": {
+    "method": "GET",
+    "path": "/market/snapshot",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "indices": [
+        {
+          "name": "SET Index",
+          "value": 1384.52,
+          "change_pct": 0.6,
+          "direction": "positive"
+        },
+        {
+          "name": "S&P 500",
+          "value": 5541.2,
+          "change_pct": 0.44,
+          "direction": "positive"
+        },
+        {
+          "name": "Hang Seng",
+          "value": 18472.3,
+          "change_pct": 1.72,
+          "direction": "positive"
+        },
+        {
+          "name": "Nikkei 225",
+          "value": 38947.0,
+          "change_pct": -0.32,
+          "direction": "negative"
+        },
+        {
+          "name": "Gold Spot",
+          "value": 2389.8,
+          "change_pct": -0.51,
+          "direction": "negative"
+        },
+        {
+          "name": "USD/THB",
+          "value": 36.42,
+          "change_pct": -0.22,
+          "direction": "negative"
+        }
+      ],
+      "tickers": [
+        {
+          "symbol": "SET",
+          "price": 1384.52,
+          "change_pct": 0.6,
+          "direction": "positive"
+        },
+        {
+          "symbol": "PTT",
+          "price": 32.5,
+          "change_pct": -0.76,
+          "direction": "negative"
+        },
+        {
+          "symbol": "AOT",
+          "price": 64.75,
+          "change_pct": 1.97,
+          "direction": "positive"
+        },
+        {
+          "symbol": "SCB",
+          "price": 108.5,
+          "change_pct": 1.88,
+          "direction": "positive"
+        },
+        {
+          "symbol": "CPALL",
+          "price": 55.25,
+          "change_pct": -0.9,
+          "direction": "negative"
+        },
+        {
+          "symbol": "MINT",
+          "price": 29.75,
+          "change_pct": 2.59,
+          "direction": "positive"
+        },
+        {
+          "symbol": "KBANK",
+          "price": 143.0,
+          "change_pct": 1.06,
+          "direction": "positive"
+        },
+        {
+          "symbol": "S&P500",
+          "price": 5541.2,
+          "change_pct": 0.44,
+          "direction": "positive"
+        },
+        {
+          "symbol": "GOLD",
+          "price": 2389.8,
+          "change_pct": -0.51,
+          "direction": "negative"
+        },
+        {
+          "symbol": "USD/THB",
+          "price": 36.42,
+          "change_pct": -0.22,
+          "direction": "negative"
+        }
+      ],
+      "market_open": true,
+      "snapshot_at": "2026-06-22T02:55:00Z"
+    }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "case": "webhook-news-ingest-missing-field",
+  "request": {
+    "method": "POST",
+    "path": "/webhooks/news-ingest",
+    "body": {
+      "source": "Bangkok Post",
+      "source_url": "https://www.example.com/fixture-missing-headline",
+      "published_at": "2026-06-21T16:00:00+07:00",
+      "category": "ดอกเบี้ยโลก",
+      "content": "คณะกรรมการนโยบายการเงินมีมติคงอัตราดอกเบี้ยนโยบายไว้ที่ร้อยละ 2.00 ต่อปี",
+      "summary": "กนง. คงดอกเบี้ยตามคาด",
+      "featured": false
+    }
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": [
+        {
+          "type": "missing",
+          "loc": [
+            "body",
+            "headline"
+          ],
+          "msg": "Field required",
+          "input": {
+            "source": "Bangkok Post",
+            "source_url": "https://www.example.com/fixture-missing-headline",
+            "published_at": "2026-06-21T16:00:00+07:00",
+            "category": "ดอกเบี้ยโลก",
+            "content": "คณะกรรมการนโยบายการเงินมีมติคงอัตราดอกเบี้ยนโยบายไว้ที่ร้อยละ 2.00 ต่อปี",
+            "summary": "กนง. คงดอกเบี้ยตามคาด",
+            "featured": false
+          }
+        }
+      ]
+    }
+  }
+}

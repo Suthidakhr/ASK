@@ -1,0 +1,29 @@
+{
+  "case": "webhook-ai-analysis-attached",
+  "request": {
+    "method": "POST",
+    "path": "/webhooks/ai-analysis",
+    "body": {
+      "news_id": "8d20ea6f-95b3-4d2c-9fed-8e47a9053cb6",
+      "summary": "ดอกเบี้ยคงที่ หนุนส่วนต่างดอกเบี้ยของธนาคาร",
+      "affected_sectors": [
+        "ธนาคาร"
+      ],
+      "affected_stocks": [
+        "KBANK",
+        "SCB"
+      ],
+      "sentiment": "neutral",
+      "analysis_at": "2026-06-22T02:30:00Z"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "status": "attached"
+    }
+  }
+}

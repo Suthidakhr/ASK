@@ -1,0 +1,27 @@
+{
+  "case": "webhook-news-ingest-duplicate-content",
+  "request": {
+    "method": "POST",
+    "path": "/webhooks/news-ingest",
+    "body": {
+      "headline": "ธปท. คงดอกเบี้ยนโยบายที่ 2.00%",
+      "source": "Bangkok Post",
+      "source_url": "https://www.example.com/fixture-same-content-as-news-001",
+      "published_at": "2026-06-21T16:00:00+07:00",
+      "category": "ดอกเบี้ยโลก",
+      "content": "ธนาคารกลางสหรัฐฯ (Fed) แสดงสัญญาณชัดเจนถึงแนวโน้มลดอัตราดอกเบี้ย 2 ครั้งในปีนี้ หลังดัชนี CPI เดือนพฤษภาคมอยู่ที่ 3.1% ต่ำกว่าที่ตลาดคาดไว้ที่ 3.3% ตลาดคาดการณ์การลดดอกเบี้ยครั้งแรกในเดือนกันยายน โดยมีโอกาส 72% ตาม CME FedWatch ค่าเงินบาทแข็งค่าจาก capital inflow และตลาดหุ้นทั่วโลกตอบรับเชิงบวก",
+      "summary": "กนง. คงดอกเบี้ยตามคาด",
+      "featured": false
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "event_id": "news-001",
+      "status": "duplicate"
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "case": "trends-item-unknown",
+  "request": {
+    "method": "GET",
+    "path": "/trends/unknown",
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "Theme not found"
+    }
+  }
+}

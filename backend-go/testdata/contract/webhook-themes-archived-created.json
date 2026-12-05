@@ -1,0 +1,28 @@
+{
+  "case": "webhook-themes-archived-created",
+  "request": {
+    "method": "POST",
+    "path": "/webhooks/themes",
+    "body": {
+      "theme_id": "theme-old-infrastructure",
+      "name": "งบลงทุนโครงสร้างพื้นฐาน",
+      "description": "ธีมเก่าที่ไม่มีข่าวใหม่เกิน 48 ชั่วโมง",
+      "overall_sentiment": "neutral",
+      "article_count": 1,
+      "last_article_at": "2026-06-19T03:00:00Z",
+      "created_at": "2026-06-18T03:00:00Z",
+      "constituent_article_ids": [
+        "news-003"
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "status": "created"
+    }
+  }
+}

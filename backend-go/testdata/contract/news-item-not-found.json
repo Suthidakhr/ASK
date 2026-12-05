@@ -1,0 +1,17 @@
+{
+  "case": "news-item-not-found",
+  "request": {
+    "method": "GET",
+    "path": "/news/does-not-exist",
+    "body": null
+  },
+  "response": {
+    "status": 404,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": "News not found"
+    }
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "case": "news-list-category-thai-stocks",
+  "request": {
+    "method": "GET",
+    "path": "/news/?category=%E0%B8%AB%E0%B8%B8%E0%B9%89%E0%B8%99%E0%B9%84%E0%B8%97%E0%B8%A2",
+    "body": null
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "items": [
+        {
+          "id": "news-003",
+          "headline": "ครม. อนุมัติงบลงทุนโครงสร้างพื้นฐาน 3.2 แสนล้านบาท หนุนรถไฟฟ้า-ทางหลวงพิเศษ",
+          "summary": "คณะรัฐมนตรีไฟเขียวงบประมาณลงทุนโครงสร้างพื้นฐานวงเงิน 320,000 ล้านบาท ประกอบด้วยโครงการรถไฟฟ้าสายใหม่ 4 เส้นทาง ทางหลวงพิเศษ และพัฒนาสนามบินภูมิภาค",
+          "source_url": "https://www.set.or.th/th/market/news/infrastructure-budget-2025",
+          "content": "คณะรัฐมนตรีไฟเขียวงบประมาณลงทุนโครงสร้างพื้นฐานวงเงิน 320,000 ล้านบาท ประกอบด้วยโครงการรถไฟฟ้าสายใหม่ 4 เส้นทาง ทางหลวงพิเศษระหว่างเมือง และการพัฒนาสนามบินภูมิภาค โดยจะเริ่ม TOR ในไตรมาส 3 และคาดเซ็นสัญญาภายใน Q1 ปีหน้า บริษัทรับเหมาที่มีประวัติงานภาครัฐจะได้รับความได้เปรียบในการประมูล",
+          "category": "หุ้นไทย",
+          "published_at": "2026-06-21T23:00:00Z",
+          "source": "SET",
+          "ai_analysis": {
+            "summary": "ผลบวกระยะยาวต่อกลุ่มรับเหมาก่อสร้างและวัสดุก่อสร้าง บริษัทที่มีประวัติงานภาครัฐจะ outperform ตลาดในช่วง 6-12 เดือนข้างหน้า",
+            "affected_sectors": [
+              "ก่อสร้าง",
+              "วัสดุก่อสร้าง"
+            ],
+            "affected_stocks": [
+              "ITD",
+              "CK",
+              "STEC",
+              "SCC"
+            ],
+            "sentiment": "bullish",
+            "analysis_at": "2026-06-21T23:15:00Z"
+          },
+          "stock_impacts": [
+            {
+              "symbol": "ITD",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "CK",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "STEC",
+              "direction": "positive",
+              "reason": null
+            },
+            {
+              "symbol": "SCC",
+              "direction": "positive",
+              "reason": null
+            }
+          ],
+          "featured": false
+        }
+      ],
+      "last_updated": "2026-06-21T23:00:00Z"
+    }
+  }
+}

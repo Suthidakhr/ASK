@@ -1,0 +1,18 @@
+{
+  "case": "method-not-allowed",
+  "request": {
+    "method": "POST",
+    "path": "/health",
+    "body": null
+  },
+  "response": {
+    "status": 405,
+    "headers": {
+      "content-type": "application/json",
+      "allow": "GET"
+    },
+    "body": {
+      "detail": "Method Not Allowed"
+    }
+  }
+}

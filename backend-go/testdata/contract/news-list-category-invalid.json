@@ -1,0 +1,30 @@
+{
+  "case": "news-list-category-invalid",
+  "request": {
+    "method": "GET",
+    "path": "/news/?category=invalid",
+    "body": null
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "detail": [
+        {
+          "type": "literal_error",
+          "loc": [
+            "query",
+            "category"
+          ],
+          "msg": "Input should be 'ดอกเบี้ยโลก', 'พลังงาน', 'หุ้นไทย', 'เทคโนโลยี' or 'ตลาดโลก'",
+          "input": "invalid",
+          "ctx": {
+            "expected": "'ดอกเบี้ยโลก', 'พลังงาน', 'หุ้นไทย', 'เทคโนโลยี' or 'ตลาดโลก'"
+          }
+        }
+      ]
+    }
+  }
+}
