@@ -1,0 +1,166 @@
+# generated: 2026-12-05
+# last_updated: 2026-12-05
+# project: ASK v2 (Go backend)
+# project_key: NOKEY
+# tracking_system: file-system
+# story_location: _bmad-output/implementation-artifacts
+# source: _bmad-output/planning-artifacts/epics-v2.md (r3.2 — 9 epics, 53 stories)
+#
+# V2 KEY FORMAT (D-117):
+# ======================
+# This file tracks ASK v2 only. v1 never had a sprint-status file; v1 story files
+# (e.g. 1-1-backend-testing-infrastructure.md) are historical and are not tracked here.
+# Every v2 key carries the "v2-" prefix so it cannot collide with a v1 story file:
+#   - Epic:          v2-epic-{n}
+#   - Story:         v2-{epic}-{story}-{kebab-title}   (split stories keep their letter: v2-2-3a-...)
+#   - Retrospective: v2-epic-{n}-retrospective
+#   - Story file:    _bmad-output/implementation-artifacts/{story-key}.md
+# Titles drop the "🚦 GATED —" marker; gates are shown as comments instead.
+# When running create-story / dev-story for v2: use this file (not sprint-status.yaml),
+# strip the "v2-" prefix to get the epic/story number, and check epic status under v2-epic-{n}.
+#
+# APPROVAL AND GATES:
+# ===================
+# Epics 1–4 are approved to start (D-113, owner gate 1, 2026-12-05). They need no owner decision.
+# Epics 5–9 can be built and tested with fakes, but stories marked "⏳ OWNER" below
+# cannot be done until the owner records the named decisions in decision-log-v2.md.
+#
+# STATUS DEFINITIONS:
+# ==================
+# Epic Status:
+#   - backlog: Epic not yet started
+#   - in-progress: Epic actively being worked on
+#   - done: All stories in epic completed
+#
+# Epic Status Transitions:
+#   - backlog → in-progress: Automatically when first story is created (via create-story)
+#   - in-progress → done: Manually when all stories reach 'done' status
+#
+# Story Status:
+#   - backlog: Story only exists in epic file
+#   - ready-for-dev: Story file created in stories folder
+#   - in-progress: Developer actively working on implementation
+#   - review: Ready for code review (via Dev's code-review workflow)
+#   - done: Story completed
+#
+# Retrospective Status:
+#   - optional: Can be completed but not required
+#   - done: Retrospective has been completed
+#
+# WORKFLOW NOTES:
+# ===============
+# - Epic transitions to 'in-progress' automatically when first story is created
+# - Stories can be worked in parallel if team capacity allows
+# - Developer typically creates next story after previous one is 'done' to incorporate learnings
+# - Dev moves story to 'review', then runs code-review (fresh context, different LLM recommended)
+
+generated: 2026-12-05
+last_updated: 2026-12-05
+project: ASK v2 (Go backend)
+project_key: NOKEY
+tracking_system: file-system
+story_location: _bmad-output/implementation-artifacts
+
+development_status:
+  # Epic 1: Go service foundation — approved to start (D-113); no owner gate
+  v2-epic-1: backlog
+  v2-1-1-scaffold-the-backend-go-module-with-typed-configuration-and-clock: backlog
+  v2-1-2-http-server-skeleton-with-structured-logging-and-health: backlog
+  v2-1-3-continuous-integration-job-for-backend-go: backlog
+  # 1.4: optional live confirmation call is run by the owner with their API key (D-080); not a gate
+  v2-1-4-structured-output-spike-choose-path-a-or-path-b-once: backlog
+  v2-1-5-record-v1-contract-fixtures-under-a-frozen-clock: backlog
+  v2-1-6-debugging-guide-skeleton-and-epic-1-chapter: backlog
+  v2-epic-1-retrospective: optional
+
+  # Epic 2: Frontend reads every page from v2 — approved to start (D-113); no owner gate
+  v2-epic-2: backlog
+  v2-2-1-postgresql-store-foundation-migrations-runner-and-ready: backlog
+  v2-2-2-domain-types-pinned-timestamp-format-and-the-structural-parity-harness: backlog
+  v2-2-3a-news-list-endpoint-on-postgresql-with-demo-seed: backlog
+  v2-2-3b-news-detail-categories-and-slash-redirect: backlog
+  v2-2-4-daily-brief-endpoint-with-bangkok-date-fallback: backlog
+  v2-2-5-trends-endpoints-with-active-archived-semantics-and-410: backlog
+  # 2.6: D-112 ⏳ OWNER default applied (legacy market endpoints 404 in production); not a gate
+  v2-2-6-market-endpoints-legacy-fixtures-and-provider-stub: backlog
+  v2-2-7-local-end-to-end-check-the-unchanged-frontend-on-v2: backlog
+  v2-2-8-debugging-guide-epic-2-chapter-read-path-and-database: backlog
+  v2-epic-2-retrospective: optional
+
+  # Epic 3: Secured manual backfill webhooks — approved to start (D-113); no owner gate
+  v2-epic-3: backlog
+  v2-3-1-machine-route-protection-bearer-token-per-ip-rate-limit-conditional-registration: backlog
+  v2-3-2-article-ingest-service-and-post-webhooks-news-ingest: backlog
+  v2-3-3-post-webhooks-ai-analysis-manual-analysis-attach: backlog
+  v2-3-4-debugging-guide-epic-3-chapter-webhooks: backlog
+  v2-epic-3-retrospective: optional
+
+  # Epic 4: Durable job queue, scheduler and operator endpoints — approved to start (D-113); no owner gate
+  v2-epic-4: backlog
+  v2-4-1-jobs-schema-enqueue-in-transaction-and-job-results: backlog
+  v2-4-2-lane-worker-loop-with-skip-locked-claim-and-db-armed-timer: backlog
+  v2-4-3-boot-lease-recovery-graceful-shutdown-and-wiring-into-main: backlog
+  v2-4-4-typed-bangkok-scheduler-with-catch-up-and-one-job-per-slot: backlog
+  v2-4-5-housekeeping-job-daily-cascade-safe-purge: backlog
+  v2-4-6-operator-endpoints-post-internal-tick-and-get-internal-stats-queue-view: backlog
+  v2-4-7-operator-walkthrough-run-the-full-queue-locally: backlog
+  v2-4-8-debugging-guide-epic-4-chapter-queue-and-scheduler: backlog
+  v2-epic-4-retrospective: optional
+
+  # Epic 5: Scheduled news ingestion from RSS — partial gate (story 5.4 only)
+  v2-epic-5: backlog
+  v2-5-1-source-configuration-and-rss-fetcher: backlog
+  v2-5-2-freshness-filter-per-source-and-total-caps: backlog
+  v2-5-3-ingest-news-job-on-the-fr-n01-schedule-with-per-source-isolation: backlog
+  # 🚦 GATED — ⏳ OWNER: D-023 (source list + terms of use, PRD OQ-1), D-057 (mixed-topic feeds)
+  v2-5-4-production-source-list: backlog
+  v2-5-5-debugging-guide-epic-5-chapter-ingestion: backlog
+  v2-epic-5-retrospective: optional
+
+  # Epic 6: AI impact analysis with cost controls — 6.1–6.5, 6.7 built with a fake Claude (no spend)
+  v2-epic-6: backlog
+  v2-6-1-analysis-prompt-and-output-schema-as-versioned-code: backlog
+  v2-6-2-pure-claude-client-chosen-structured-output-path-and-outcome-mapping: backlog
+  v2-6-3a-ai-enablement-price-table-and-ai-calls-ledger: backlog
+  v2-6-3b-budget-service-reserve-settle-and-analysis-share: backlog
+  v2-6-4-analyze-article-handler-with-n2-validation: backlog
+  v2-6-5-enqueue-analysis-on-ingest-lane-budget-deferral-and-boot-backfill: backlog
+  # 🚦 GATED — ⏳ OWNER: D-040 (CLAUDE_MODEL), D-041/D-067 (CLAUDE_DAILY_BUDGET_USD), D-047 (create ANTHROPIC_API_KEY); also needs Story 1.4 outcome (D-071)
+  v2-6-6-live-ai-enablement-and-sentiment-spot-check: backlog
+  v2-6-7-debugging-guide-epic-6-chapter-ai-pipeline-and-cost: backlog
+  v2-epic-6-retrospective: optional
+
+  # Epic 7: Daily brief and market themes — 7.1, 7.2, 7.4 built with a fake Claude; D-054 default applies
+  v2-epic-7: backlog
+  v2-7-1-daily-brief-job: backlog
+  v2-7-2-cluster-themes-job-replace-the-active-set: backlog
+  # 🚦 GATED — ⏳ OWNER: D-040, D-041/D-067 (and 6.6 done)
+  v2-7-3-live-brief-and-themes-run: backlog
+  v2-7-4-debugging-guide-epic-7-chapter-brief-and-themes: backlog
+  v2-epic-7-retrospective: optional
+
+  # Epic 8: Free-tier production deployment — 8.1 needs no decision
+  v2-epic-8: backlog
+  v2-8-1-production-container-image: backlog
+  # 🚦 GATED — ⏳ OWNER: D-022 (Neon sign-up); epic gate also D-045, D-047
+  v2-8-2-neon-project-and-deployment-runbook: backlog
+  # 🚦 GATED — ⏳ OWNER: D-045 (host + billing terms), D-047 (secrets); and 8.2 done
+  v2-8-3-deploy-to-the-chosen-host: backlog
+  # 🚦 GATED — ⏳ OWNER: epic gate D-045, D-022, D-047; needs 8.3 done and 7 days elapsed
+  v2-8-4-first-week-cost-and-capacity-measurement: backlog
+  v2-8-5-debugging-guide-epic-8-chapter-production: backlog
+  v2-epic-8-retrospective: optional
+
+  # Epic 9: Cut-over to v2 — WHOLE EPIC GATED
+  # 🚦 ⏳ OWNER: D-089 (cut-over go/no-go), plus D-045, D-040/D-041, D-023 decided and Epics 1–8 done.
+  # D-026 (chat stays disabled) is closed by D-115. Deleting v1/n8n artifacts is NOT part of this epic.
+  v2-epic-9: backlog
+  # ⏳ OWNER: D-089 epic gate
+  v2-9-1-pre-cut-over-verification: backlog
+  # 🚦 GATED — ⏳ OWNER: D-089
+  v2-9-2-frontend-preview-and-production-rebuild-against-v2: backlog
+  # ⏳ OWNER: D-089 epic gate
+  v2-9-3-documentation-at-cut-over: backlog
+  # ⏳ OWNER: D-089 epic gate
+  v2-9-4-debugging-guide-epic-9-chapter-cut-over-and-rollback: backlog
+  v2-epic-9-retrospective: optional
