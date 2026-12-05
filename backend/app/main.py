@@ -1,11 +1,23 @@
+import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from dotenv import load_dotenv
+
+# Load backend/.env before importing routers — some read env vars at import time.
+load_dotenv()
+
+from fastapi import FastAPI  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware
 from app.routers import daily_brief, news, market, trends, webhooks
 from app.services.daily_brief_store import daily_brief_store
 from app.services.market_snapshot_store import market_snapshot_store
 from app.services.mock_data import DAILY_BRIEF_DATA, MARKET_SNAPSHOT_DATA
+
+
+def parse_allowed_origins(raw: str | None) -> list[str]:
+    """Parse the comma-separated ALLOWED_ORIGINS env var; fall back to the local frontend."""
+    origins = [o.strip() for o in (raw or "").split(",") if o.strip()]
+    return origins or ["http://localhost:3000"]
 
 
 @asynccontextmanager
@@ -24,7 +36,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=parse_allowed_origins(os.getenv("ALLOWED_ORIGINS")),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

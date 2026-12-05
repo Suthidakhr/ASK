@@ -5,6 +5,10 @@ export default function N8nChat() {
   useEffect(() => {
     if (process.env.NODE_ENV !== "production") return;
 
+    // Webhook URL comes from env so it never lives in source control and can be rotated without a code change.
+    const webhookUrl = process.env.NEXT_PUBLIC_N8N_CHAT_URL;
+    if (!webhookUrl) return;
+
     const link = document.createElement("link");
     link.rel = "stylesheet";
     link.href = "https://cdn.jsdelivr.net/npm/@n8n/chat/dist/style.css";
@@ -16,7 +20,7 @@ export default function N8nChat() {
       import('https://cdn.jsdelivr.net/npm/@n8n/chat/dist/chat.bundle.es.js')
         .then(({ createChat }) => {
           createChat({
-            webhookUrl: 'https://stdkn.app.n8n.cloud/webhook/596bf97f-155d-4b22-a964-669953f19238/chat',
+            webhookUrl: ${JSON.stringify(webhookUrl)},
             initialMessages: [
               'สวัสดีครับ! ผมคือ ASK AI',
               'ถามได้เลยครับ เช่น วิเคราะห์หุ้น PTT, สรุปข่าวพลังงานวันนี้, หรือแนวโน้มตลาด',
