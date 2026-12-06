@@ -104,7 +104,7 @@ func reportPanic(w *statusWriter, r *http.Request) {
 	// Headers the handler set for its own body would corrupt the 500 body.
 	w.Header().Del("Content-Length")
 	w.Header().Del("Content-Encoding")
-	writeError(w, http.StatusInternalServerError, "Internal Server Error")
+	writeError(w, r, http.StatusInternalServerError, "Internal Server Error")
 }
 
 func corsMiddleware(allowedOrigins []string) func(http.Handler) http.Handler {

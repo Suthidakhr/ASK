@@ -71,7 +71,7 @@ func TestRequestIDValidation(t *testing.T) {
 			var handlerID any
 			h, buf := newChain(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				logx.From(r.Context()).Info("inside handler")
-				writeJSON(w, http.StatusOK, healthResponse{Status: "healthy"})
+				writeJSON(w, r, http.StatusOK, healthResponse{Status: "healthy"})
 			}))
 			req := httptest.NewRequest(http.MethodGet, "/health", nil)
 			if tc.header != "" {
@@ -129,7 +129,7 @@ func TestAccessLogLine(t *testing.T) {
 	}{
 		{
 			name:       "explicit status",
-			handler:    func(w http.ResponseWriter, _ *http.Request) { writeError(w, http.StatusTeapot, "x") },
+			handler:    func(w http.ResponseWriter, r *http.Request) { writeError(w, r, http.StatusTeapot, "x") },
 			wantStatus: 418,
 		},
 		{
@@ -170,12 +170,12 @@ func TestAccessLogLine(t *testing.T) {
 func TestRecoverPanic(t *testing.T) {
 	t.Parallel()
 	calls := 0
-	h, buf := newChain(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h, buf := newChain(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if calls == 1 {
 			panic("boom")
 		}
-		writeJSON(w, http.StatusOK, healthResponse{Status: "healthy"})
+		writeJSON(w, r, http.StatusOK, healthResponse{Status: "healthy"})
 	}))
 
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
@@ -293,7 +293,7 @@ func TestBodyLimit(t *testing.T) {
 			var readErr error
 			h, _ := newChain(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, readErr = io.ReadAll(r.Body)
-				writeJSON(w, http.StatusOK, healthResponse{Status: "ok"})
+				writeJSON(w, r, http.StatusOK, healthResponse{Status: "ok"})
 			}))
 			body := bytes.NewReader(make([]byte, tc.size))
 			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/x", body))

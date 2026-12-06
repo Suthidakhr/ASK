@@ -3,11 +3,15 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,10 +22,30 @@ import (
 
 var testOrigins = []string{"http://localhost:3000"}
 
+// readyStub is a fake ReadyChecker; the real one is exercised in cmd/ask's
+// integration tests against PostgreSQL.
+type readyStub struct {
+	err   error
+	calls atomic.Int32
+	// deadline left on the ctx Ready received (0 if it had none)
+	remaining atomic.Int64
+}
+
+func (s *readyStub) Ready(ctx context.Context) error {
+	s.calls.Add(1)
+	if d, ok := ctx.Deadline(); ok {
+		s.remaining.Store(int64(time.Until(d)))
+	}
+	return s.err
+}
+
 func newTestHandler(t *testing.T) (http.Handler, *bytes.Buffer) {
 	t.Helper()
 	var buf bytes.Buffer
-	return NewHandler(logx.New(&buf, slog.LevelDebug), testOrigins), &buf
+	return NewHandler(logx.New(&buf, slog.LevelDebug), testOrigins, Deps{
+		Ready: &readyStub{}, News: &newsStub{}, Brief: &briefStub{}, Themes: &themesStub{},
+		Market: &marketStub{now: recordingInstant}, LegacyMarket: true,
+	}), &buf
 }
 
 func TestRoutes(t *testing.T) {
@@ -45,6 +69,47 @@ func TestRoutes(t *testing.T) {
 		{"unclean path with wrong method", http.MethodPost, "//health", 404, `{"detail":"Not Found"}`, ""},
 		{"root", http.MethodGet, "/", 200, `{"service":"ASK API","version":"2.0.0","status":"ok"}`, ""},
 		{"health", http.MethodGet, "/health", 200, `{"status":"healthy"}`, ""},
+		{"ready", http.MethodGet, "/ready", 200, `{"status":"ready","ai":"disabled"}`, ""},
+		{"wrong method on ready", http.MethodPost, "/ready", 405, `{"detail":"Method Not Allowed"}`, "GET, HEAD"},
+		{"wrong method on health slash", http.MethodPost, "/health/", 405, `{"detail":"Method Not Allowed"}`, "GET, HEAD"},
+		{"wrong method on news item", http.MethodPost, "/news/news-001", 405, `{"detail":"Method Not Allowed"}`, "GET, HEAD"},
+		{"wrong method on categories", http.MethodDelete, "/news/categories", 405, `{"detail":"Method Not Allowed"}`, "GET, HEAD"},
+		{"wrong method on news without slash", http.MethodPost, "/news", 405, `{"detail":"Method Not Allowed"}`, "GET, HEAD"},
+		{"two segments under news", http.MethodGet, "/news/a/b/c", 404, `{"detail":"Not Found"}`, ""},
+		// v1 routed the decoded path /news/a/b/ and never redirected it.
+		{"escaped slash in an id with a trailing slash", http.MethodGet, "/news/a%2Fb/", 404, `{"detail":"Not Found"}`, ""},
+		// Open-redirect guards: none of these may yield a Location like //evil.com.
+		{"wrong method on daily brief", http.MethodPost, "/daily-brief/", 405, `{"detail":"Method Not Allowed"}`, "GET, HEAD"},
+		{"wrong method on daily brief without slash", http.MethodPost, "/daily-brief", 405, `{"detail":"Method Not Allowed"}`, "GET, HEAD"},
+		// v1 had only /daily-brief/ under that prefix; redirect_slashes found nothing either.
+		{"path under daily brief", http.MethodGet, "/daily-brief/x", 404, `{"detail":"Not Found"}`, ""},
+		{"path under daily brief with a trailing slash", http.MethodGet, "/daily-brief/x/", 404, `{"detail":"Not Found"}`, ""},
+		// D-047: the v1 brief webhook is not part of v2.
+		{"dropped brief webhook", http.MethodPost, "/webhooks/daily-brief", 404, `{"detail":"Not Found"}`, ""},
+		{"double slash after news", http.MethodGet, "/news//evil.com/", 404, `{"detail":"Not Found"}`, ""},
+		{"escaped double slash after news", http.MethodGet, "/news/%2F%2Fevil.com/", 404, `{"detail":"Not Found"}`, ""},
+		{"wrong method on trends", http.MethodPost, "/trends/", 405, `{"detail":"Method Not Allowed"}`, "GET, HEAD"},
+		{"wrong method on trends without slash", http.MethodPost, "/trends", 405, `{"detail":"Method Not Allowed"}`, "GET, HEAD"},
+		{"wrong method on a theme", http.MethodDelete, "/trends/theme-fed-energy", 405, `{"detail":"Method Not Allowed"}`, "GET, HEAD"},
+		{"two segments under trends", http.MethodGet, "/trends/a/b", 404, `{"detail":"Not Found"}`, ""},
+		{"escaped slash in a theme id with a trailing slash", http.MethodGet, "/trends/a%2Fb/", 404, `{"detail":"Not Found"}`, ""},
+		{"double slash after trends", http.MethodGet, "/trends//evil.com/", 404, `{"detail":"Not Found"}`, ""},
+		// D-047: the v1 themes webhook is not part of v2.
+		{"dropped themes webhook", http.MethodPost, "/webhooks/themes", 404, `{"detail":"Not Found"}`, ""},
+		{"wrong method on market snapshot", http.MethodPost, "/market/snapshot", 405, `{"detail":"Method Not Allowed"}`, "GET, HEAD"},
+		{"wrong method on market sectors", http.MethodPut, "/market/sectors", 405, `{"detail":"Method Not Allowed"}`, "GET, HEAD"},
+		{"wrong method on market overview", http.MethodPost, "/market/overview", 405, `{"detail":"Method Not Allowed"}`, "GET, HEAD"},
+		{"wrong method on market ticker", http.MethodDelete, "/market/ticker", 405, `{"detail":"Method Not Allowed"}`, "GET, HEAD"},
+		{"wrong method on market indices", http.MethodPost, "/market/indices", 405, `{"detail":"Method Not Allowed"}`, "GET, HEAD"},
+		{"wrong method on market snapshot with a slash", http.MethodPost, "/market/snapshot/", 405, `{"detail":"Method Not Allowed"}`, "GET, HEAD"},
+		// v1 had no /market or /market/ route, and nothing else under /market/.
+		{"market prefix", http.MethodGet, "/market", 404, `{"detail":"Not Found"}`, ""},
+		{"market prefix with a slash", http.MethodGet, "/market/", 404, `{"detail":"Not Found"}`, ""},
+		{"unknown market route", http.MethodGet, "/market/x", 404, `{"detail":"Not Found"}`, ""},
+		{"path under market snapshot", http.MethodGet, "/market/snapshot/x", 404, `{"detail":"Not Found"}`, ""},
+		// D-047: the v1 market webhooks are not part of v2.
+		{"dropped market snapshot webhook", http.MethodPost, "/webhooks/market-snapshot", 404, `{"detail":"Not Found"}`, ""},
+		{"dropped sector performance webhook", http.MethodPost, "/webhooks/sector-performance", 404, `{"detail":"Not Found"}`, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -64,6 +129,52 @@ func TestRoutes(t *testing.T) {
 			}
 			if got := rec.Header().Get("Allow"); got != tc.wantAllow {
 				t.Errorf("Allow = %q, want %q", got, tc.wantAllow)
+			}
+		})
+	}
+}
+
+func TestSlashRedirects(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, method, path, wantLocation string
+	}{
+		{"health with a trailing slash", http.MethodGet, "/health/", "/health"},
+		{"query string is kept", http.MethodGet, "/health/?a=1&b=%E0%B8%81", "/health?a=1&b=%E0%B8%81"},
+		{"HEAD follows GET", http.MethodHead, "/health/", "/health"},
+		{"news without slash", http.MethodGet, "/news", "/news/"},
+		{"news without slash keeps the query", http.MethodGet, "/news?category=%E0%B8%AB&limit=2", "/news/?category=%E0%B8%AB&limit=2"},
+		{"news item with a trailing slash", http.MethodGet, "/news/news-001/", "/news/news-001"},
+		{"categories with a trailing slash", http.MethodGet, "/news/categories/?x=1", "/news/categories?x=1"},
+		{"escaped id stays escaped", http.MethodGet, "/news/%E0%B8%81/", "/news/%E0%B8%81"},
+		{"backslashes stay inside the news path", http.MethodGet, "/news/%5C%5Cevil.com/", "/news/%5C%5Cevil.com"},
+		{"escaped first segment stays a path", http.MethodGet, "/%6Eews/x/", "/%6Eews/x"},
+		{"daily brief without slash", http.MethodGet, "/daily-brief", "/daily-brief/"},
+		{"daily brief without slash keeps the query", http.MethodGet, "/daily-brief?x=1&y=%E0%B8%81", "/daily-brief/?x=1&y=%E0%B8%81"},
+		{"trends without slash", http.MethodGet, "/trends", "/trends/"},
+		{"trends without slash keeps the query", http.MethodGet, "/trends?x=1", "/trends/?x=1"},
+		{"theme with a trailing slash", http.MethodGet, "/trends/theme-fed-energy/?x=1", "/trends/theme-fed-energy?x=1"},
+		{"escaped theme id stays escaped", http.MethodGet, "/trends/%E0%B8%81/", "/trends/%E0%B8%81"},
+		{"market snapshot with a trailing slash", http.MethodGet, "/market/snapshot/", "/market/snapshot"},
+		{"market sectors with a trailing slash keeps the query", http.MethodGet, "/market/sectors/?x=1", "/market/sectors?x=1"},
+		{"market overview with a trailing slash", http.MethodGet, "/market/overview/", "/market/overview"},
+		{"market ticker with a trailing slash", http.MethodGet, "/market/ticker/", "/market/ticker"},
+		{"market indices with a trailing slash", http.MethodGet, "/market/indices/", "/market/indices"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, _ := newTestHandler(t)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+			if rec.Code != http.StatusTemporaryRedirect {
+				t.Errorf("status = %d, want 307", rec.Code)
+			}
+			if got := rec.Header().Get("Location"); got != tc.wantLocation {
+				t.Errorf("Location = %q, want %q", got, tc.wantLocation)
+			}
+			if rec.Body.Len() != 0 || rec.Header().Get("Content-Type") != "" {
+				t.Errorf("body %q, Content-Type %q; want neither (v1 sends an empty 307)", rec.Body.String(), rec.Header().Get("Content-Type"))
 			}
 		})
 	}
@@ -107,10 +218,10 @@ func blockingServer(t *testing.T, timeout time.Duration) (url string, cancel con
 	buf = &bytes.Buffer{}
 	logger := logx.New(buf, slog.LevelDebug)
 	entered, release = make(chan struct{}), make(chan struct{})
-	h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(entered)
 		<-release
-		writeJSON(w, http.StatusOK, healthResponse{Status: "healthy"})
+		writeJSON(w, r, http.StatusOK, healthResponse{Status: "healthy"})
 	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -189,5 +300,67 @@ func TestServeShutdownTimeout(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not return after the shutdown timeout")
+	}
+}
+
+func TestReadyAnswers503AndWarnsWhenTheDatabaseFails(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	stub := &readyStub{err: errors.New("store: ping: dial tcp 127.0.0.1:55432: connect: connection refused")}
+	h := NewHandler(logx.New(&buf, slog.LevelDebug), testOrigins, Deps{Ready: stub, News: &newsStub{}})
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503", rec.Code)
+	}
+	if got, want := rec.Body.String(), `{"status":"unavailable"}`; got != want {
+		t.Errorf("body = %q, want %q", got, want)
+	}
+	var warn map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var e map[string]any
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatalf("log line is not JSON: %v\n%s", err, line)
+		}
+		if e["msg"] == "ready check failed" {
+			warn = e
+		}
+	}
+	if warn == nil {
+		t.Fatalf("no \"ready check failed\" line in log:\n%s", buf.String())
+	}
+	if warn["level"] != "WARN" || warn["request_id"] == nil || !strings.Contains(fmt.Sprint(warn["err"]), "connection refused") {
+		t.Errorf("unexpected WARN line: %v", warn)
+	}
+}
+
+func TestReadyGivesTheCheckAThreeSecondDeadline(t *testing.T) {
+	t.Parallel()
+	stub := &readyStub{}
+	h := NewHandler(logx.New(&bytes.Buffer{}, slog.LevelDebug), testOrigins, Deps{Ready: stub, News: &newsStub{}})
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ready", nil))
+
+	got := time.Duration(stub.remaining.Load())
+	if got <= 2*time.Second || got > 3*time.Second {
+		t.Errorf("Ready ctx deadline in %v, want about 3s", got)
+	}
+}
+
+func TestHealthNeverCallsTheDatabase(t *testing.T) {
+	t.Parallel()
+	stub := &readyStub{err: errors.New("pool closed")}
+	h := NewHandler(logx.New(&bytes.Buffer{}, slog.LevelDebug), testOrigins, Deps{Ready: stub, News: &newsStub{}})
+
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, "/health", nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s /health status = %d, want 200", method, rec.Code)
+		}
+	}
+	if n := stub.calls.Load(); n != 0 {
+		t.Errorf("/health called Ready %d times, want 0 (D-068)", n)
 	}
 }

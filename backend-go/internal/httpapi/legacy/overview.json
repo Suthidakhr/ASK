@@ -1,0 +1,146 @@
+{
+  "indices": [
+    {
+      "name": "SET Index",
+      "symbol": "SET",
+      "price": 1384.52,
+      "change": 8.21,
+      "change_pct": 0.6,
+      "market": "ตลาดหลักทรัพย์ไทย"
+    },
+    {
+      "name": "S&P 500",
+      "symbol": "SPX",
+      "price": 5541.2,
+      "change": 24.1,
+      "change_pct": 0.44,
+      "market": "ตลาดหุ้นสหรัฐฯ"
+    },
+    {
+      "name": "Hang Seng",
+      "symbol": "HSI",
+      "price": 18472.3,
+      "change": 312.4,
+      "change_pct": 1.72,
+      "market": "ตลาดฮ่องกง"
+    },
+    {
+      "name": "Nikkei 225",
+      "symbol": "NKY",
+      "price": 38947.0,
+      "change": -124.5,
+      "change_pct": -0.32,
+      "market": "ตลาดญี่ปุ่น"
+    },
+    {
+      "name": "Gold Spot",
+      "symbol": "XAUUSD",
+      "price": 2389.8,
+      "change": -12.3,
+      "change_pct": -0.51,
+      "market": "USD/oz"
+    },
+    {
+      "name": "USD/THB",
+      "symbol": "USDTHB",
+      "price": 36.42,
+      "change": -0.08,
+      "change_pct": -0.22,
+      "market": "อัตราแลกเปลี่ยน"
+    }
+  ],
+  "sectors": [
+    {
+      "name": "ก่อสร้าง",
+      "change_pct": 2.41,
+      "level": "strong_up"
+    },
+    {
+      "name": "ท่องเที่ยว",
+      "change_pct": 1.87,
+      "level": "up"
+    },
+    {
+      "name": "อสังหาฯ",
+      "change_pct": 1.62,
+      "level": "up"
+    },
+    {
+      "name": "พลังงาน",
+      "change_pct": 1.34,
+      "level": "up"
+    },
+    {
+      "name": "ธนาคาร",
+      "change_pct": 0.22,
+      "level": "flat"
+    },
+    {
+      "name": "ค้าปลีก",
+      "change_pct": 0.15,
+      "level": "flat"
+    },
+    {
+      "name": "เกษตร",
+      "change_pct": -0.08,
+      "level": "flat"
+    },
+    {
+      "name": "สายการบิน",
+      "change_pct": -1.21,
+      "level": "down"
+    },
+    {
+      "name": "ปิโตรเคมี",
+      "change_pct": -0.74,
+      "level": "down"
+    }
+  ],
+  "trends": [
+    {
+      "rank": 1,
+      "title": "Fed Pivot ใกล้เข้ามา — ลดดอกเบี้ยรอบแรกใน Q3",
+      "description": "ตลาดตอบรับด้วย Risk-on mode กลุ่ม Growth stocks และหุ้นปันผลสูงได้รับความสนใจ",
+      "sentiment": "bullish"
+    },
+    {
+      "rank": 2,
+      "title": "จีนฟื้นตัว — demand สินค้าไทยโต",
+      "description": "กลุ่มส่งออกและท่องเที่ยวได้รับแรงหนุนจาก stimulus แดนมังกร คาดนักท่องเที่ยวจีน +18% H2",
+      "sentiment": "bullish"
+    },
+    {
+      "rank": 3,
+      "title": "ต้นทุนพลังงานสูง — กดดัน margin กลุ่มใช้น้ำมัน",
+      "description": "น้ำมัน Brent เหนือ $86 กดดันกลุ่มสายการบินและโรงงานอุตสาหกรรมพลังงานสูง",
+      "sentiment": "bearish"
+    },
+    {
+      "rank": 4,
+      "title": "โครงสร้างพื้นฐาน — theme ลงทุนระยะยาว",
+      "description": "งบภาครัฐ 3.2 แสนล้านบาทเป็นตัวเร่งสำคัญ กลุ่มรับเหมาและวัสดุก่อสร้างมีโอกาสเด่น",
+      "sentiment": "bullish"
+    }
+  ],
+  "ai_summary": {
+    "overview": "วันนี้ตลาดหุ้นไทยมีแนวโน้มบวก ขับเคลื่อนจากปัจจัยภายนอกหลักคือสัญญาณลดดอกเบี้ยของ Fed และ stimulus จีน ในขณะที่ราคาน้ำมันที่สูงขึ้นเป็นดาบสองคม",
+    "key_points": [
+      "กลุ่มที่น่าสนใจวันนี้: ท่องเที่ยว, ก่อสร้าง, อสังหาฯ",
+      "กลุ่มที่ต้องระวัง: สายการบิน, กลุ่มใช้พลังงานสูง",
+      "SET คาดเคลื่อนไหวในกรอบ 1,378–1,395 จุด",
+      "ค่าเงินบาทแข็งค่าจาก capital inflow หลัง Fed signal"
+    ],
+    "watch_sectors": [
+      "ท่องเที่ยว",
+      "ก่อสร้าง",
+      "อสังหาฯ"
+    ],
+    "avoid_sectors": [
+      "สายการบิน",
+      "ปิโตรเคมี"
+    ],
+    "set_range_low": 1378.0,
+    "set_range_high": 1395.0
+  },
+  "news_count": 5
+}

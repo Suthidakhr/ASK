@@ -12,15 +12,90 @@ import (
 	"time"
 )
 
-func NewHandler(logger *slog.Logger, allowedOrigins []string) http.Handler {
-	return chain(logger, allowedOrigins, router{mux: routes()})
+// Deps are the services the routes call, each through an interface defined
+// here by the consumer, so httpapi never imports store or service.
+type Deps struct {
+	Ready  ReadyChecker
+	News   NewsReader
+	Brief  BriefReader
+	Themes ThemeReader
+	Market MarketReader
+	// LegacyMarket serves v1's static /market/overview, /ticker and /indices
+	// demo data; main sets it from SEED_DEMO_DATA (D-112 ⏳ OWNER default: off
+	// in production, where they answer 404).
+	LegacyMarket bool
 }
 
-func routes() *http.ServeMux {
+func NewHandler(logger *slog.Logger, allowedOrigins []string, deps Deps) http.Handler {
+	return chain(logger, allowedOrigins, router{mux: routes(deps)})
+}
+
+func routes(deps Deps) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", handleRoot)
 	mux.HandleFunc("GET /health", handleHealth)
+	mux.HandleFunc("GET /health/{$}", redirectTo("/health")) // v1 parity: FastAPI redirect_slashes (DW-4)
+	mux.HandleFunc("GET /ready", handleReady(deps.Ready))
+	mux.HandleFunc("GET /news", redirectTo("/news/")) // v1 parity: FastAPI redirect_slashes
+	mux.HandleFunc("GET /news/{$}", handleListNews(deps.News))
+	mux.HandleFunc("GET /news/categories", handleNewsCategories(deps.News)) // more specific than {id}: never an id
+	mux.HandleFunc("GET /news/{id}", handleGetNews(deps.News))
+	mux.HandleFunc("GET /news/{id}/{$}", redirectWithoutSlash)      // v1: /news/x/ → 307 /news/x
+	mux.HandleFunc("GET /daily-brief", redirectTo("/daily-brief/")) // v1 parity: FastAPI redirect_slashes
+	mux.HandleFunc("GET /daily-brief/{$}", handleGetDailyBrief(deps.Brief))
+	mux.HandleFunc("GET /trends", redirectTo("/trends/")) // v1 parity: FastAPI redirect_slashes
+	mux.HandleFunc("GET /trends/{$}", handleListThemes(deps.Themes))
+	mux.HandleFunc("GET /trends/{id}", handleGetTheme(deps.Themes))
+	mux.HandleFunc("GET /trends/{id}/{$}", redirectWithoutSlash) // v1: /trends/x/ → 307 /trends/x
+
+	// Decoded at every start, flag on or off, so a malformed embedded file fails
+	// at boot in production too (D-202); served only with the demo seed (D-112).
+	d := mustLoadLegacy()
+	var legacy *legacyData
+	if deps.LegacyMarket {
+		legacy = &d
+	}
+	market := map[string]http.HandlerFunc{
+		"/market/snapshot": handleMarketSnapshot(deps.Market),
+		"/market/sectors":  handleMarketSectors(deps.Market),
+		"/market/overview": handleMarketOverview(deps.Market, legacy),
+		"/market/ticker":   handleMarketTicker(legacy),
+		"/market/indices":  handleMarketIndices(legacy),
+	}
+	for path, h := range market {
+		mux.HandleFunc("GET "+path, h)
+		mux.HandleFunc("GET "+path+"/{$}", redirectTo(path)) // v1: redirect_slashes, 307
+	}
 	return mux
+}
+
+// redirectTo answers like FastAPI's redirect_slashes: 307 (not ServeMux's 301),
+// the query string kept, no body. The Location is relative, so it stays correct
+// behind a TLS-terminating proxy; parity resolves it against the request URL.
+func redirectTo(target string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		loc := target
+		if r.URL.RawQuery != "" {
+			loc += "?" + r.URL.RawQuery
+		}
+		w.Header().Set("Location", loc)
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}
+}
+
+// redirectWithoutSlash is FastAPI's redirect_slashes in the other direction:
+// a path with one trailing slash too many → 307 to the path without it, still
+// escaped as the client sent it, query kept. The router has already refused
+// unclean paths, so the Location always starts with one "/" followed by the
+// first segment ("/news/…", "/trends/…" or its escaped form), never "//" or "/\":
+// it cannot point at another host. An escaped slash in the id ("/news/a%2Fb/") is 404:
+// Starlette saw /news/a/b/ and /news/a/b, neither a route, so v1 never redirected.
+func redirectWithoutSlash(w http.ResponseWriter, r *http.Request) {
+	if strings.Contains(r.PathValue("id"), "/") {
+		writeError(w, r, http.StatusNotFound, "Not Found")
+		return
+	}
+	redirectTo(strings.TrimSuffix(r.URL.EscapedPath(), "/"))(w, r)
 }
 
 // router turns ServeMux's plain-text 404/405 into the FastAPI JSON bodies (D-095).
@@ -34,7 +109,7 @@ func (rt router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// ServeMux would answer an unclean path (//health, /a/../health) with a 307 and
 	// an HTML body; v1 (Starlette) answers 404, so keep the JSON contract.
 	if !isCleanPath(r.URL.Path) {
-		writeError(w, http.StatusNotFound, "Not Found")
+		writeError(w, r, http.StatusNotFound, "Not Found")
 		return
 	}
 	h, pattern := rt.mux.Handler(r)
@@ -46,10 +121,10 @@ func (rt router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.ServeHTTP(probe, r)
 	if probe.status == http.StatusMethodNotAllowed {
 		w.Header().Set("Allow", probe.header.Get("Allow"))
-		writeError(w, http.StatusMethodNotAllowed, "Method Not Allowed")
+		writeError(w, r, http.StatusMethodNotAllowed, "Method Not Allowed")
 		return
 	}
-	writeError(w, http.StatusNotFound, "Not Found")
+	writeError(w, r, http.StatusNotFound, "Not Found")
 }
 
 func isCleanPath(p string) bool {

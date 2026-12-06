@@ -2,6 +2,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -11,12 +12,18 @@ import (
 )
 
 const (
-	envPort           = "PORT"
-	envLogLevel       = "LOG_LEVEL"
-	envAllowedOrigins = "ALLOWED_ORIGINS"
+	envPort              = "PORT"
+	envLogLevel          = "LOG_LEVEL"
+	envAllowedOrigins    = "ALLOWED_ORIGINS"
+	envDatabaseURL       = "DATABASE_URL"
+	envDatabaseURLDirect = "DATABASE_URL_DIRECT"
+	envMigrateOnStart    = "MIGRATE_ON_START"
+	envNewsRetentionDays = "NEWS_RETENTION_DAYS"
+	envSeedDemoData      = "SEED_DEMO_DATA"
 
 	defaultPort          = 8000
 	defaultAllowedOrigin = "http://localhost:3000"
+	defaultRetentionDays = 7
 
 	redacted = "[REDACTED]"
 )
@@ -27,6 +34,15 @@ type Config struct {
 	Port           int        `env:"PORT"`
 	LogLevel       slog.Level `env:"LOG_LEVEL"`
 	AllowedOrigins []string   `env:"ALLOWED_ORIGINS"`
+	// DatabaseURL is the pooled endpoint used by the app pool; DatabaseURLDirect
+	// is the unpooled endpoint used only by migrations (D-048).
+	DatabaseURL       string `env:"DATABASE_URL"`
+	DatabaseURLDirect string `env:"DATABASE_URL_DIRECT"`
+	MigrateOnStart    bool   `env:"MIGRATE_ON_START"`
+	// NewsRetentionDays is how many days back GET /news/ lists (FR-N05).
+	NewsRetentionDays int `env:"NEWS_RETENTION_DAYS"`
+	// SeedDemoData writes v1's demo articles and daily brief at startup; dev only (D-025).
+	SeedDemoData bool `env:"SEED_DEMO_DATA"`
 }
 
 func Load() (Config, error) {
@@ -53,11 +69,59 @@ func load(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, fmt.Errorf("config: %s: %w", envAllowedOrigins, err)
 	}
 
+	databaseURL, err := required(get(envDatabaseURL))
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %s: %w", envDatabaseURL, err)
+	}
+	databaseURLDirect, err := required(get(envDatabaseURLDirect))
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %s: %w", envDatabaseURLDirect, err)
+	}
+	migrateOnStart, err := parseBool(get(envMigrateOnStart), true)
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %s: %w", envMigrateOnStart, err)
+	}
+	retentionDays, err := parseRetentionDays(get(envNewsRetentionDays))
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %s: %w", envNewsRetentionDays, err)
+	}
+	seedDemoData, err := parseBool(get(envSeedDemoData), false)
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %s: %w", envSeedDemoData, err)
+	}
+
 	return Config{
-		Port:           port,
-		LogLevel:       level,
-		AllowedOrigins: origins,
+		Port:              port,
+		LogLevel:          level,
+		AllowedOrigins:    origins,
+		DatabaseURL:       databaseURL,
+		DatabaseURLDirect: databaseURLDirect,
+		MigrateOnStart:    migrateOnStart,
+		NewsRetentionDays: retentionDays,
+		SeedDemoData:      seedDemoData,
 	}, nil
+}
+
+// required never puts the value in its error: required variables are
+// connection strings and tokens, and the startup-failure line is not redacted (DW-2).
+func required(raw string) (string, error) {
+	if raw == "" {
+		return "", errors.New("required, not set")
+	}
+	return raw, nil
+}
+
+func parseBool(raw string, def bool) (bool, error) {
+	switch strings.ToLower(raw) {
+	case "":
+		return def, nil
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("must be true or false, got %q", raw)
+	}
 }
 
 func parsePort(raw string) (int, error) {
@@ -69,6 +133,19 @@ func parsePort(raw string) (int, error) {
 		return 0, fmt.Errorf("must be an integer from 1 to 65535, got %q", raw)
 	}
 	return port, nil
+}
+
+// v1 clamped values below 1 to 1 and fell back to 7 on garbage, silently;
+// v2 refuses both at boot, like every other variable (D-179).
+func parseRetentionDays(raw string) (int, error) {
+	if raw == "" {
+		return defaultRetentionDays, nil
+	}
+	days, err := strconv.Atoi(raw)
+	if err != nil || days < 1 || days > 3650 {
+		return 0, fmt.Errorf("must be an integer from 1 to 3650, got %q", raw)
+	}
+	return days, nil
 }
 
 func parseLogLevel(raw string) (slog.Level, error) {
@@ -137,6 +214,11 @@ func (c Config) fields() []field {
 		{envPort, strconv.Itoa(c.Port)},
 		{envLogLevel, strings.ToLower(c.LogLevel.String())},
 		{envAllowedOrigins, strings.Join(c.AllowedOrigins, ",")},
+		{envDatabaseURL, c.DatabaseURL},
+		{envDatabaseURLDirect, c.DatabaseURLDirect},
+		{envMigrateOnStart, strconv.FormatBool(c.MigrateOnStart)},
+		{envNewsRetentionDays, strconv.Itoa(c.NewsRetentionDays)},
+		{envSeedDemoData, strconv.FormatBool(c.SeedDemoData)},
 	}
 }
 

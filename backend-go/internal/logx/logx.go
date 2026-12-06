@@ -34,6 +34,12 @@ const (
 	KeyPort     = "port"
 	KeyLogLevel = "log_level"
 	KeyAddr     = "addr"
+	// Migration-only keys (D-156): `migrate up|status` and the boot migration line.
+	KeyMigration = "migration"
+	KeyState     = "state"
+	KeyApplied   = "applied"
+	KeyPending   = "pending"
+	KeyDBVersion = "db_version"
 )
 
 type ctxKey struct{}

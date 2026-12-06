@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"log/slog"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -15,6 +16,30 @@ func lookupFrom(env map[string]string) func(string) (string, bool) {
 		v, ok := env[key]
 		return v, ok
 	}
+}
+
+// Built at runtime rather than as literals: these are fake values whose
+// password must never appear in an error (gosec G101 flags URL literals with a password).
+var (
+	testDatabaseURL       = testURL("s3cret-pooled")
+	testDatabaseURLDirect = testURL("s3cret-direct")
+)
+
+func testURL(password string) string {
+	u := url.URL{Scheme: "postgres", User: url.UserPassword("ask", password), Host: "db.example:5432", Path: "/ask"}
+	return u.String()
+}
+
+// withDB returns env plus the two required database URLs, unless env sets them itself.
+func withDB(env map[string]string) map[string]string {
+	out := map[string]string{
+		"DATABASE_URL":        testDatabaseURL,
+		"DATABASE_URL_DIRECT": testDatabaseURLDirect,
+	}
+	for k, v := range env {
+		out[k] = v
+	}
+	return out
 }
 
 func TestLoadRejectsInvalidValues(t *testing.T) {
@@ -50,6 +75,17 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{name: "origin with default http port", env: map[string]string{"ALLOWED_ORIGINS": "http://a.example:80"}, wantVar: "ALLOWED_ORIGINS"},
 		{name: "origin with default https port", env: map[string]string{"ALLOWED_ORIGINS": "https://a.example:443"}, wantVar: "ALLOWED_ORIGINS"},
 		{name: "one bad origin among good ones", env: map[string]string{"ALLOWED_ORIGINS": "http://localhost:3000,http://a.example/"}, wantVar: "ALLOWED_ORIGINS"},
+		{name: "database url missing", env: map[string]string{"DATABASE_URL_DIRECT": testDatabaseURLDirect}, wantVar: "DATABASE_URL"},
+		{name: "database url blank", env: map[string]string{"DATABASE_URL": "  ", "DATABASE_URL_DIRECT": testDatabaseURLDirect}, wantVar: "DATABASE_URL"},
+		{name: "direct database url missing", env: map[string]string{"DATABASE_URL": testDatabaseURL}, wantVar: "DATABASE_URL_DIRECT"},
+		{name: "direct database url empty", env: map[string]string{"DATABASE_URL": testDatabaseURL, "DATABASE_URL_DIRECT": ""}, wantVar: "DATABASE_URL_DIRECT"},
+		{name: "migrate on start not a bool", env: withDB(map[string]string{"MIGRATE_ON_START": "yes"}), wantVar: "MIGRATE_ON_START"},
+		{name: "migrate on start numeric", env: withDB(map[string]string{"MIGRATE_ON_START": "1"}), wantVar: "MIGRATE_ON_START"},
+		{name: "retention days zero", env: withDB(map[string]string{"NEWS_RETENTION_DAYS": "0"}), wantVar: "NEWS_RETENTION_DAYS"},
+		{name: "retention days negative", env: withDB(map[string]string{"NEWS_RETENTION_DAYS": "-1"}), wantVar: "NEWS_RETENTION_DAYS"},
+		{name: "retention days not a number", env: withDB(map[string]string{"NEWS_RETENTION_DAYS": "7d"}), wantVar: "NEWS_RETENTION_DAYS"},
+		{name: "retention days too large", env: withDB(map[string]string{"NEWS_RETENTION_DAYS": "3651"}), wantVar: "NEWS_RETENTION_DAYS"},
+		{name: "seed demo data not a bool", env: withDB(map[string]string{"SEED_DEMO_DATA": "yes"}), wantVar: "SEED_DEMO_DATA"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -65,16 +101,33 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 			if strings.Contains(msg, "\n") {
 				t.Errorf("error %q spans more than one line", msg)
 			}
+			for _, secret := range []string{"s3cret", "db.example"} {
+				if strings.Contains(msg, secret) {
+					t.Errorf("error %q contains part of a database URL (%q)", msg, secret)
+				}
+			}
 		})
+	}
+}
+
+func TestRequiredErrorNamesTheVariableOnly(t *testing.T) {
+	t.Parallel()
+	_, err := load(lookupFrom(map[string]string{"DATABASE_URL_DIRECT": testDatabaseURLDirect}))
+	if err == nil || err.Error() != "config: DATABASE_URL: required, not set" {
+		t.Errorf("load() error = %v, want %q", err, "config: DATABASE_URL: required, not set")
 	}
 }
 
 func TestLoadDefaultsAndOverrides(t *testing.T) {
 	t.Parallel()
 	defaults := Config{
-		Port:           8000,
-		LogLevel:       slog.LevelInfo,
-		AllowedOrigins: []string{"http://localhost:3000"},
+		Port:              8000,
+		LogLevel:          slog.LevelInfo,
+		AllowedOrigins:    []string{"http://localhost:3000"},
+		DatabaseURL:       testDatabaseURL,
+		DatabaseURLDirect: testDatabaseURLDirect,
+		MigrateOnStart:    true,
+		NewsRetentionDays: 7,
 	}
 	tests := []struct {
 		name string
@@ -100,31 +153,60 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 				"ALLOWED_ORIGINS": " https://a.example , ,https://b.example ",
 			},
 			want: Config{
-				Port:           9000,
-				LogLevel:       slog.LevelDebug,
-				AllowedOrigins: []string{"https://a.example", "https://b.example"},
+				Port:              9000,
+				LogLevel:          slog.LevelDebug,
+				AllowedOrigins:    []string{"https://a.example", "https://b.example"},
+				DatabaseURL:       testDatabaseURL,
+				DatabaseURLDirect: testDatabaseURLDirect,
+				MigrateOnStart:    true,
+				NewsRetentionDays: 7,
 			},
+		},
+		{
+			name: "retention days and demo seed",
+			env:  map[string]string{"NEWS_RETENTION_DAYS": " 30 ", "SEED_DEMO_DATA": "TRUE"},
+			want: Config{Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 30, SeedDemoData: true},
+		},
+		{
+			name: "demo seed false",
+			env:  map[string]string{"NEWS_RETENTION_DAYS": "1", "SEED_DEMO_DATA": "false"},
+			want: Config{Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 1},
+		},
+		{
+			name: "migrate on start false, any case",
+			env:  map[string]string{"MIGRATE_ON_START": "FALSE"},
+			want: Config{Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: false, NewsRetentionDays: 7},
+		},
+		{
+			name: "migrate on start true, surrounding spaces",
+			env:  map[string]string{"MIGRATE_ON_START": " True "},
+			want: defaults,
+		},
+		{
+			name: "database urls are trimmed",
+			env:  map[string]string{"DATABASE_URL": " " + testDatabaseURL + " ", "DATABASE_URL_DIRECT": testDatabaseURLDirect + "\t"},
+			want: defaults,
 		},
 		{
 			name: "origins with port, IP and upper-case host are kept as given",
 			env:  map[string]string{"ALLOWED_ORIGINS": "http://127.0.0.1:8080,https://A.example.com"},
-			want: Config{Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: []string{"http://127.0.0.1:8080", "https://A.example.com"}},
+			want: Config{Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: []string{"http://127.0.0.1:8080", "https://A.example.com"}, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7},
 		},
 		{
 			name: "warn level and max port",
 			env:  map[string]string{"PORT": "65535", "LOG_LEVEL": "warn"},
-			want: Config{Port: 65535, LogLevel: slog.LevelWarn, AllowedOrigins: defaults.AllowedOrigins},
+			want: Config{Port: 65535, LogLevel: slog.LevelWarn, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7},
 		},
 		{
 			name: "error level",
 			env:  map[string]string{"LOG_LEVEL": "Error"},
-			want: Config{Port: 8000, LogLevel: slog.LevelError, AllowedOrigins: defaults.AllowedOrigins},
+			want: Config{Port: 8000, LogLevel: slog.LevelError, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7},
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := load(lookupFrom(tc.env))
+			got, err := load(lookupFrom(withDB(tc.env)))
 			if err != nil {
 				t.Fatalf("load() error = %v", err)
 			}
@@ -216,12 +298,17 @@ func TestRenderRedactsSecrets(t *testing.T) {
 func TestStringAndLogValue(t *testing.T) {
 	t.Parallel()
 	cfg := Config{
-		Port:           8000,
-		LogLevel:       slog.LevelInfo,
-		AllowedOrigins: []string{"http://localhost:3000", "https://ask.example"},
+		Port:              8000,
+		LogLevel:          slog.LevelInfo,
+		AllowedOrigins:    []string{"http://localhost:3000", "https://ask.example"},
+		DatabaseURL:       testDatabaseURL,
+		DatabaseURLDirect: testDatabaseURLDirect,
+		MigrateOnStart:    true,
+		NewsRetentionDays: 7,
+		SeedDemoData:      true,
 	}
 
-	wantString := "PORT=8000 LOG_LEVEL=info ALLOWED_ORIGINS=http://localhost:3000,https://ask.example"
+	wantString := "PORT=8000 LOG_LEVEL=info ALLOWED_ORIGINS=http://localhost:3000,https://ask.example DATABASE_URL=[REDACTED] DATABASE_URL_DIRECT=[REDACTED] MIGRATE_ON_START=true NEWS_RETENTION_DAYS=7 SEED_DEMO_DATA=true"
 	if got := cfg.String(); got != wantString {
 		t.Errorf("String() = %q, want %q", got, wantString)
 	}
@@ -236,7 +323,7 @@ func TestStringAndLogValue(t *testing.T) {
 		},
 	}))
 	logger.Info("cfg", "config", cfg)
-	wantJSON := `{"level":"INFO","msg":"cfg","config":{"PORT":"8000","LOG_LEVEL":"info","ALLOWED_ORIGINS":"http://localhost:3000,https://ask.example"}}` + "\n"
+	wantJSON := `{"level":"INFO","msg":"cfg","config":{"PORT":"8000","LOG_LEVEL":"info","ALLOWED_ORIGINS":"http://localhost:3000,https://ask.example","DATABASE_URL":"[REDACTED]","DATABASE_URL_DIRECT":"[REDACTED]","MIGRATE_ON_START":"true","NEWS_RETENTION_DAYS":"7","SEED_DEMO_DATA":"true"}}` + "\n"
 	if got := buf.String(); got != wantJSON {
 		t.Errorf("LogValue JSON = %s, want %s", got, wantJSON)
 	}

@@ -1,0 +1,12 @@
+# sqlc: SQL in internal/store/queries/*.sql → typed Go in internal/store/sqlc/ (never edit by hand).
+# Regenerate with `make generate`; CI fails on stale code (`sqlc diff`).
+version: "2"
+sql:
+  - engine: postgresql
+    schema: internal/store/migrations
+    queries: internal/store/queries
+    gen:
+      go:
+        package: sqlc
+        out: internal/store/sqlc
+        sql_package: pgx/v5
