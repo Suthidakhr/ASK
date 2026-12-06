@@ -23,7 +23,7 @@ VALUES ($1, 'h', 'S', $2, 'c', $3, 'พลังงาน', $4)`
 
 func addArticle(t *testing.T, s *Store, id string, published time.Time) {
 	t.Helper()
-	if _, err := s.pool.Exec(context.Background(), insertArticle, id, "https://x.test/"+id, seedContentHash(id), published); err != nil {
+	if _, err := s.pool.Exec(context.Background(), insertArticle, id, "https://x.test/"+id, domain.ContentHash(id), published); err != nil {
 		t.Fatalf("insert %s: %v", id, err)
 	}
 }
@@ -58,7 +58,7 @@ func TestSchemaNamesFollowTheConventions(t *testing.T) {
 		"ck_ai_analyses_model_prompt_version", "ck_ai_analyses_sentiment", "ck_ai_analyses_source",
 		"ck_daily_briefs_key_developments_count", "ck_daily_briefs_overall_sentiment",
 		"ck_market_snapshot_single_row",
-		"ck_news_items_category", "ck_news_items_source_url",
+		"ck_news_items_category", "ck_news_items_source_url", "ck_news_items_stock_impacts_array",
 		"ck_sector_performance_change_pct_finite", "ck_sector_performance_direction", "ck_sector_performance_direction_sign",
 		"ck_themes_overall_sentiment",
 		"idx_news_items_category_published_at", "idx_news_items_published_at",
@@ -82,10 +82,11 @@ func TestSchemaConstraintsRejectBadRows(t *testing.T) {
 		args      []any
 		want      string
 	}{
-		{"ftp url", insertArticle, []any{"b1", "ftp://x.test/b1", seedContentHash("b1"), frozenNow}, "ck_news_items_source_url"},
-		{"same url", insertArticle, []any{"b2", "https://x.test/a1", seedContentHash("b2"), frozenNow}, "uq_news_items_source_url"},
-		{"same content hash", insertArticle, []any{"b3", "https://x.test/b3", seedContentHash("a1"), frozenNow}, "uq_news_items_content_hash"},
-		{"unknown category", `INSERT INTO news_items (id, headline, source, source_url, content, content_hash, category, published_at) VALUES ('b4', 'h', 'S', 'https://x.test/b4', 'c', $1, 'energy', now())`, []any{seedContentHash("b4")}, "ck_news_items_category"},
+		{"ftp url", insertArticle, []any{"b1", "ftp://x.test/b1", domain.ContentHash("b1"), frozenNow}, "ck_news_items_source_url"},
+		{"same url", insertArticle, []any{"b2", "https://x.test/a1", domain.ContentHash("b2"), frozenNow}, "uq_news_items_source_url"},
+		{"same content hash", insertArticle, []any{"b3", "https://x.test/b3", domain.ContentHash("a1"), frozenNow}, "uq_news_items_content_hash"},
+		{"stock_impacts not an array (DW-39)", `UPDATE news_items SET stock_impacts = '{}' WHERE id = $1`, []any{"a1"}, "ck_news_items_stock_impacts_array"},
+		{"unknown category", `INSERT INTO news_items (id, headline, source, source_url, content, content_hash, category, published_at) VALUES ('b4', 'h', 'S', 'https://x.test/b4', 'c', $1, 'energy', now())`, []any{domain.ContentHash("b4")}, "ck_news_items_category"},
 		{"sentiment", analysis, []any{"a1", []string{}, []string{}, "very-bullish", "webhook", nil, nil}, "ck_ai_analyses_sentiment"},
 		{"4 sectors", analysis, []any{"a1", []string{"a", "b", "c", "d"}, []string{}, "neutral", "webhook", nil, nil}, "ck_ai_analyses_affected_sectors_max"},
 		{"6 stocks", analysis, []any{"a1", []string{}, []string{"A", "B", "C", "D", "E", "F"}, "neutral", "webhook", nil, nil}, "ck_ai_analyses_affected_stocks_max"},

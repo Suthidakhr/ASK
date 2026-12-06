@@ -40,6 +40,8 @@ const (
 	KeyApplied   = "applied"
 	KeyPending   = "pending"
 	KeyDBVersion = "db_version"
+	// Machine-route lines only (D-218): the rate-limit key of a refused request.
+	KeyClientIP = "client_ip"
 )
 
 type ctxKey struct{}

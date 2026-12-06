@@ -119,3 +119,55 @@ func encodeStockImpacts(impacts []domain.StockImpact) ([]byte, error) {
 func timestamptz(t time.Time) pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: t, Valid: true}
 }
+
+// NewsIDBySourceURL returns the id of the article stored under url, or an
+// error matching domain.ErrNotFound. It runs inside tx (ingest dedupe).
+func (s *Store) NewsIDBySourceURL(ctx context.Context, t Tx, url string) (string, error) {
+	id, err := s.q.WithTx(t.conn()).NewsIDBySourceURL(ctx, url)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("store: news by source_url: %w", domain.ErrNotFound)
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: news by source_url: %w", err)
+	}
+	return id, nil
+}
+
+// NewsIDByContentHash returns the id of the article whose content_hash is
+// hash, or an error matching domain.ErrNotFound. It runs inside tx.
+func (s *Store) NewsIDByContentHash(ctx context.Context, t Tx, hash string) (string, error) {
+	id, err := s.q.WithTx(t.conn()).NewsIDByContentHash(ctx, hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("store: news by content_hash: %w", domain.ErrNotFound)
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: news by content_hash: %w", err)
+	}
+	return id, nil
+}
+
+// InsertNews stores a new article under id inside tx. inserted is false, with
+// no error, when another row already holds the id, the source_url or the
+// content_hash (a concurrent ingest won); the transaction stays usable.
+func (s *Store) InsertNews(ctx context.Context, t Tx, id string, a domain.NewArticle, hash string, createdAt time.Time) (inserted bool, err error) {
+	_, err = s.q.WithTx(t.conn()).InsertNews(ctx, sqlc.InsertNewsParams{
+		ID:          id,
+		Headline:    a.Headline,
+		Summary:     a.Summary,
+		Source:      a.Source,
+		SourceUrl:   a.SourceURL,
+		Content:     a.Content,
+		ContentHash: hash,
+		Category:    string(a.Category),
+		PublishedAt: timestamptz(a.PublishedAt),
+		Featured:    a.Featured,
+		CreatedAt:   timestamptz(createdAt),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: insert news %s: %w", id, err)
+	}
+	return true, nil
+}

@@ -36,7 +36,10 @@ func (t *tx) conn() pgx.Tx          { return t.raw }
 // recovered here: keep hooks tiny and non-blocking (e.g. a lane notify).
 // Java comparison: TransactionSynchronization.afterCommit().
 func (s *Store) WithTx(ctx context.Context, fn func(tx Tx) error) (err error) {
-	raw, err := s.pool.Begin(ctx)
+	// READ COMMITTED is pinned, not left to the server or role default: the
+	// ingest's lost-race re-read must see the winner's committed row (D-226);
+	// under REPEATABLE READ it would get a serialization failure instead.
+	raw, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("store: begin: %w", err)
 	}

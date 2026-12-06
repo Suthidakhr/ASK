@@ -12,7 +12,10 @@ import (
 	"github.com/Suthidakhr/ASK/backend-go/internal/domain"
 )
 
+// fakeNewsStore serves the read tests; the embedded interface stands in for
+// the ingest methods, which these tests never call.
 type fakeNewsStore struct {
+	NewsStore
 	since    time.Time
 	category domain.Category
 	limit    int

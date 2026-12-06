@@ -104,7 +104,7 @@ func parseNewsQuery(r *http.Request) (domain.Category, int, *domain.ValidationEr
 	if vs, ok := q["category"]; ok {
 		category = domain.Category(vs[len(vs)-1])
 		if !category.Valid() {
-			fields = append(fields, domain.FieldError{Field: "category", Msg: categoryLiteralMsg(), Type: "literal_error"})
+			fields = append(fields, domain.FieldError{Field: "category", Msg: domain.CategoryLiteralMsg(), Type: "literal_error"})
 		}
 	}
 
@@ -183,15 +183,6 @@ func unhex(c byte) byte {
 	default:
 		return c - 'a' + 10
 	}
-}
-
-func categoryLiteralMsg() string {
-	cats := domain.Categories()
-	quoted := make([]string, 0, len(cats))
-	for _, c := range cats {
-		quoted = append(quoted, "'"+string(c)+"'")
-	}
-	return "Input should be " + strings.Join(quoted[:len(quoted)-1], ", ") + " or " + quoted[len(quoted)-1]
 }
 
 // Pydantic's lax str → int: surrounding whitespace, a sign, leading zeros,

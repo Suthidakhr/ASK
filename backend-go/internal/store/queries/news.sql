@@ -76,3 +76,27 @@ ON CONFLICT (id) DO UPDATE SET
     published_at  = EXCLUDED.published_at,
     featured      = EXCLUDED.featured,
     stock_impacts = EXCLUDED.stock_impacts;
+
+-- name: NewsIDBySourceURL :one
+-- Ingest dedupe step 1 (D-062): the URL is compared exactly, as v1 did.
+SELECT id FROM news_items WHERE source_url = sqlc.arg(source_url);
+
+-- name: NewsIDByContentHash :one
+-- Ingest dedupe step 2: the normalised content hash (D-049).
+SELECT id FROM news_items WHERE content_hash = sqlc.arg(content_hash);
+
+-- name: InsertNews :one
+-- Ingest step 3. No conflict target: a row lost to a concurrent ingest on the
+-- id, source_url or content_hash returns no row instead of an error, so the
+-- transaction stays usable for the re-read (D-226). stock_impacts ('[]') and
+-- analysis_tracked (false) take their column defaults.
+INSERT INTO news_items (
+    id, headline, summary, source, source_url, content, content_hash,
+    category, published_at, featured, created_at
+) VALUES (
+    sqlc.arg(id), sqlc.arg(headline), sqlc.arg(summary), sqlc.arg(source),
+    sqlc.arg(source_url), sqlc.arg(content), sqlc.arg(content_hash),
+    sqlc.arg(category), sqlc.arg(published_at), sqlc.arg(featured), sqlc.arg(created_at)
+)
+ON CONFLICT DO NOTHING
+RETURNING id;

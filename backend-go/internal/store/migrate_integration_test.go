@@ -155,17 +155,17 @@ func TestEmbeddedMigrationsUpDownUp(t *testing.T) {
 	defer func() { _ = m.Close() }()
 
 	applied, version, err := m.Up(ctx)
-	if err != nil || applied != 5 || version != 5 {
-		t.Fatalf("Up() = %d, %d, %v; want 5, 5, nil", applied, version, err)
+	if err != nil || applied != 6 || version != 6 {
+		t.Fatalf("Up() = %d, %d, %v; want 6, 6, nil", applied, version, err)
 	}
 	applied, version, err = m.Up(ctx)
-	if err != nil || applied != 0 || version != 5 {
-		t.Fatalf("second Up() = %d, %d, %v; want 0, 5, nil", applied, version, err)
+	if err != nil || applied != 0 || version != 6 {
+		t.Fatalf("second Up() = %d, %d, %v; want 0, 6, nil", applied, version, err)
 	}
 	states, _, err := m.Status(ctx)
-	if err != nil || len(states) != 5 || states[0].Name != "00001_create_news_items.sql" || states[1].Name != "00002_create_ai_analyses.sql" ||
+	if err != nil || len(states) != 6 || states[0].Name != "00001_create_news_items.sql" || states[1].Name != "00002_create_ai_analyses.sql" ||
 		states[2].Name != "00003_create_daily_briefs.sql" || states[3].Name != "00004_create_themes.sql" ||
-		states[4].Name != "00005_create_market_tables.sql" {
+		states[4].Name != "00005_create_market_tables.sql" || states[5].Name != "00006_add_news_items_stock_impacts_check.sql" {
 		t.Fatalf("Status() = %+v, %v", states, err)
 	}
 
@@ -182,7 +182,7 @@ func TestEmbeddedMigrationsUpDownUp(t *testing.T) {
 	}
 
 	applied, version, err = m.Up(ctx)
-	if err != nil || applied != 5 || version != 5 {
-		t.Fatalf("Up() after down = %d, %d, %v; want 5, 5, nil", applied, version, err)
+	if err != nil || applied != 6 || version != 6 {
+		t.Fatalf("Up() after down = %d, %d, %v; want 6, 6, nil", applied, version, err)
 	}
 }

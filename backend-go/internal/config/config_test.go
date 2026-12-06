@@ -23,6 +23,9 @@ func lookupFrom(env map[string]string) func(string) (string, bool) {
 var (
 	testDatabaseURL       = testURL("s3cret-pooled")
 	testDatabaseURLDirect = testURL("s3cret-direct")
+	// Throwaway test values, built at runtime for the same reason; never real tokens.
+	testWebhookToken  = strings.Repeat("s3cret-wh-", 4)
+	testInternalToken = strings.Repeat("s3cret-in-", 4)
 )
 
 func testURL(password string) string {
@@ -86,6 +89,16 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{name: "retention days not a number", env: withDB(map[string]string{"NEWS_RETENTION_DAYS": "7d"}), wantVar: "NEWS_RETENTION_DAYS"},
 		{name: "retention days too large", env: withDB(map[string]string{"NEWS_RETENTION_DAYS": "3651"}), wantVar: "NEWS_RETENTION_DAYS"},
 		{name: "seed demo data not a bool", env: withDB(map[string]string{"SEED_DEMO_DATA": "yes"}), wantVar: "SEED_DEMO_DATA"},
+		{name: "webhook token too short", env: withDB(map[string]string{"WEBHOOK_TOKEN": testWebhookToken[:31]}), wantVar: "WEBHOOK_TOKEN"},
+		{name: "webhook token with a space", env: withDB(map[string]string{"WEBHOOK_TOKEN": testWebhookToken + " s3cret"}), wantVar: "WEBHOOK_TOKEN"},
+		{name: "webhook token with a control character", env: withDB(map[string]string{"WEBHOOK_TOKEN": testWebhookToken + "\x01"}), wantVar: "WEBHOOK_TOKEN"},
+		{name: "webhook token not ASCII", env: withDB(map[string]string{"WEBHOOK_TOKEN": testWebhookToken + "é"}), wantVar: "WEBHOOK_TOKEN"},
+		{name: "internal token too short", env: withDB(map[string]string{"INTERNAL_TOKEN": "s3cret"}), wantVar: "INTERNAL_TOKEN"},
+		{name: "internal token with a tab", env: withDB(map[string]string{"INTERNAL_TOKEN": testInternalToken + "\ts3cret"}), wantVar: "INTERNAL_TOKEN"},
+		{name: "internal token equal to the webhook token", env: withDB(map[string]string{"WEBHOOK_TOKEN": testWebhookToken, "INTERNAL_TOKEN": testWebhookToken}), wantVar: "INTERNAL_TOKEN"},
+		{name: "proxy header with a space", env: withDB(map[string]string{"TRUSTED_PROXY_HEADER": "Fly Client IP"}), wantVar: "TRUSTED_PROXY_HEADER"},
+		{name: "proxy header with a colon", env: withDB(map[string]string{"TRUSTED_PROXY_HEADER": "X-Forwarded-For:"}), wantVar: "TRUSTED_PROXY_HEADER"},
+		{name: "proxy header not ASCII", env: withDB(map[string]string{"TRUSTED_PROXY_HEADER": "X-Clïent-IP"}), wantVar: "TRUSTED_PROXY_HEADER"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -198,6 +211,25 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 			want: Config{Port: 65535, LogLevel: slog.LevelWarn, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7},
 		},
 		{
+			name: "tokens and proxy header",
+			env: map[string]string{
+				"WEBHOOK_TOKEN":        " " + testWebhookToken + " ",
+				"INTERNAL_TOKEN":       testInternalToken,
+				"TRUSTED_PROXY_HEADER": "fly-client-ip",
+			},
+			want: Config{Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7, WebhookToken: testWebhookToken, InternalToken: testInternalToken, TrustedProxyHeader: "Fly-Client-Ip"},
+		},
+		{
+			name: "blank tokens and header mean unset",
+			env:  map[string]string{"WEBHOOK_TOKEN": "  ", "INTERNAL_TOKEN": "", "TRUSTED_PROXY_HEADER": " "},
+			want: defaults,
+		},
+		{
+			name: "X-Forwarded-For canonicalised, 32-character token",
+			env:  map[string]string{"TRUSTED_PROXY_HEADER": "x-forwarded-for", "WEBHOOK_TOKEN": testWebhookToken[:32]},
+			want: Config{Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7, WebhookToken: testWebhookToken[:32], TrustedProxyHeader: "X-Forwarded-For"},
+		},
+		{
 			name: "error level",
 			env:  map[string]string{"LOG_LEVEL": "Error"},
 			want: Config{Port: 8000, LogLevel: slog.LevelError, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7},
@@ -298,17 +330,20 @@ func TestRenderRedactsSecrets(t *testing.T) {
 func TestStringAndLogValue(t *testing.T) {
 	t.Parallel()
 	cfg := Config{
-		Port:              8000,
-		LogLevel:          slog.LevelInfo,
-		AllowedOrigins:    []string{"http://localhost:3000", "https://ask.example"},
-		DatabaseURL:       testDatabaseURL,
-		DatabaseURLDirect: testDatabaseURLDirect,
-		MigrateOnStart:    true,
-		NewsRetentionDays: 7,
-		SeedDemoData:      true,
+		Port:               8000,
+		LogLevel:           slog.LevelInfo,
+		AllowedOrigins:     []string{"http://localhost:3000", "https://ask.example"},
+		DatabaseURL:        testDatabaseURL,
+		DatabaseURLDirect:  testDatabaseURLDirect,
+		MigrateOnStart:     true,
+		NewsRetentionDays:  7,
+		SeedDemoData:       true,
+		WebhookToken:       testWebhookToken,
+		InternalToken:      testInternalToken,
+		TrustedProxyHeader: "Fly-Client-Ip",
 	}
 
-	wantString := "PORT=8000 LOG_LEVEL=info ALLOWED_ORIGINS=http://localhost:3000,https://ask.example DATABASE_URL=[REDACTED] DATABASE_URL_DIRECT=[REDACTED] MIGRATE_ON_START=true NEWS_RETENTION_DAYS=7 SEED_DEMO_DATA=true"
+	wantString := "PORT=8000 LOG_LEVEL=info ALLOWED_ORIGINS=http://localhost:3000,https://ask.example DATABASE_URL=[REDACTED] DATABASE_URL_DIRECT=[REDACTED] MIGRATE_ON_START=true NEWS_RETENTION_DAYS=7 SEED_DEMO_DATA=true WEBHOOK_TOKEN=[REDACTED] INTERNAL_TOKEN=[REDACTED] TRUSTED_PROXY_HEADER=Fly-Client-Ip"
 	if got := cfg.String(); got != wantString {
 		t.Errorf("String() = %q, want %q", got, wantString)
 	}
@@ -323,7 +358,7 @@ func TestStringAndLogValue(t *testing.T) {
 		},
 	}))
 	logger.Info("cfg", "config", cfg)
-	wantJSON := `{"level":"INFO","msg":"cfg","config":{"PORT":"8000","LOG_LEVEL":"info","ALLOWED_ORIGINS":"http://localhost:3000,https://ask.example","DATABASE_URL":"[REDACTED]","DATABASE_URL_DIRECT":"[REDACTED]","MIGRATE_ON_START":"true","NEWS_RETENTION_DAYS":"7","SEED_DEMO_DATA":"true"}}` + "\n"
+	wantJSON := `{"level":"INFO","msg":"cfg","config":{"PORT":"8000","LOG_LEVEL":"info","ALLOWED_ORIGINS":"http://localhost:3000,https://ask.example","DATABASE_URL":"[REDACTED]","DATABASE_URL_DIRECT":"[REDACTED]","MIGRATE_ON_START":"true","NEWS_RETENTION_DAYS":"7","SEED_DEMO_DATA":"true","WEBHOOK_TOKEN":"[REDACTED]","INTERNAL_TOKEN":"[REDACTED]","TRUSTED_PROXY_HEADER":"Fly-Client-Ip"}}` + "\n"
 	if got := buf.String(); got != wantJSON {
 		t.Errorf("LogValue JSON = %s, want %s", got, wantJSON)
 	}

@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -113,7 +111,7 @@ func seedOne(ctx context.Context, q *sqlc.Queries, n seedNews, now time.Time) er
 		Source:       n.source,
 		SourceUrl:    n.sourceURL,
 		Content:      n.content,
-		ContentHash:  seedContentHash(n.content),
+		ContentHash:  domain.ContentHash(n.content), // normalised, so ingest dedupe finds seed articles (DW-35)
 		Category:     string(n.category),
 		PublishedAt:  timestamptz(now.Add(-n.publishedAgo)),
 		Featured:     n.featured,
@@ -123,23 +121,13 @@ func seedOne(ctx context.Context, q *sqlc.Queries, n seedNews, now time.Time) er
 	if err != nil {
 		return err
 	}
-	return q.UpsertSeedAnalysis(ctx, sqlc.UpsertSeedAnalysisParams{
-		NewsID:          n.id,
+	return upsertWebhookAnalysis(ctx, q, n.id, domain.AIAnalysis{
 		Summary:         n.analysis.summary,
 		AffectedSectors: n.analysis.affectedSectors,
 		AffectedStocks:  n.analysis.affectedStocks,
-		Sentiment:       string(n.analysis.sentiment),
-		AnalysisAt:      timestamptz(now.Add(-n.analysis.analysedAgo)),
-		Now:             timestamptz(now),
-	})
-}
-
-// seedContentHash is v1's hash (SHA-256 of the raw content). Story 3.2 brings
-// the normalised hash (domain/normalize.go, D-049) and must switch the seed to
-// it, so a webhook duplicate of a seed article is found by content (DW-35).
-func seedContentHash(content string) string {
-	sum := sha256.Sum256([]byte(content))
-	return hex.EncodeToString(sum[:])
+		Sentiment:       n.analysis.sentiment,
+		AnalysisAt:      now.Add(-n.analysis.analysedAgo),
+	}, now)
 }
 
 func demoNews() []seedNews {

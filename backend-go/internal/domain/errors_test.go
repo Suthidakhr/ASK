@@ -39,3 +39,16 @@ func TestValidationError(t *testing.T) {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
 }
+
+func TestValidationErrorWithIndex(t *testing.T) {
+	t.Parallel()
+	i := 1
+	err := &ValidationError{Fields: []FieldError{
+		{Field: "affected_stocks", Index: &i, Msg: "Input should be a valid string", Type: "string_type"},
+		{Field: "sentiment", Msg: "bad", Type: "literal_error"},
+	}}
+	want := "validation failed: affected_stocks[1]: Input should be a valid string; sentiment: bad"
+	if got := err.Error(); got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}

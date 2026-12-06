@@ -24,13 +24,27 @@ type Deps struct {
 	// demo data; main sets it from SEED_DEMO_DATA (D-112 ⏳ OWNER default: off
 	// in production, where they answer 404).
 	LegacyMarket bool
+	// Ingest is the article ingest behind POST /webhooks/news-ingest; main
+	// passes the same *service.News as News.
+	Ingest NewsIngester
+	// Attach stores a hand-made analysis (POST /webhooks/ai-analysis); main
+	// passes the same *service.News.
+	Attach AnalysisAttacher
+	// Machine holds the webhook/operator tokens and the client-IP header.
+	Machine MachineAuth
 }
 
 func NewHandler(logger *slog.Logger, allowedOrigins []string, deps Deps) http.Handler {
-	return chain(logger, allowedOrigins, router{mux: routes(deps)})
+	// The limiter measures request spacing, infrastructure time like the access
+	// log's, so it reads the wall clock rather than clock.Clock.
+	return newHandler(logger, allowedOrigins, deps, time.Now)
 }
 
-func routes(deps Deps) *http.ServeMux {
+func newHandler(logger *slog.Logger, allowedOrigins []string, deps Deps, now func() time.Time) http.Handler {
+	return chain(logger, allowedOrigins, router{mux: routes(logger, deps, now)})
+}
+
+func routes(logger *slog.Logger, deps Deps, now func() time.Time) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", handleRoot)
 	mux.HandleFunc("GET /health", handleHealth)
@@ -66,6 +80,23 @@ func routes(deps Deps) *http.ServeMux {
 		mux.HandleFunc("GET "+path, h)
 		mux.HandleFunc("GET "+path+"/{$}", redirectTo(path)) // v1: redirect_slashes, 307
 	}
+
+	// Only these two v1 webhooks exist in v2; daily-brief, themes,
+	// market-snapshot and sector-performance are never registered (D-047).
+	guard := newMachineGuard(deps.Machine.TrustedProxyHeader, now)
+	registerMachine(mux, logger, guard, machineGroup{
+		token:       deps.Machine.WebhookToken,
+		disabledMsg: "webhook routes disabled: WEBHOOK_TOKEN not set",
+		routes: []machineRoute{
+			{"POST /webhooks/news-ingest", handleNewsIngest(deps.Ingest)},
+			{"POST /webhooks/ai-analysis", handleAIAnalysis(deps.Attach)},
+		},
+	})
+	// The operator routes (/internal/tick, /internal/stats) join this group in Epic 4.
+	registerMachine(mux, logger, guard, machineGroup{
+		token:       deps.Machine.InternalToken,
+		disabledMsg: "internal routes disabled: INTERNAL_TOKEN not set",
+	})
 	return mux
 }
 

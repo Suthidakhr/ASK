@@ -2,7 +2,7 @@
 
 The Go rewrite of the ASK backend. It will serve the same HTTP contract as the v1 Python backend (`../backend/`, kept unchanged) to the unchanged Next.js frontend, store data in PostgreSQL and run the news pipeline in-process.
 
-The module is being built story by story (see `../_bmad-output/planning-artifacts/epics-v2.md`). Right now it contains typed configuration, an injectable clock, JSON logging, an HTTP server that answers `GET /` and `GET /health` (and the `GET /health/` 307) like v1, the PostgreSQL foundation: a connection pool, transactions with post-commit hooks, embedded goose migrations and `GET /ready`, the v1 contract types (domain types, pinned timestamp format, DTOs) and the structural parity harness that compares v2 answers with recorded v1 responses, and the news endpoints on PostgreSQL — `GET /news/` (feed), `GET /news/{id}` (one article), `GET /news/categories`, and the v1 307 redirects `GET /news` → `/news/`, `GET /news/{id}/` → `/news/{id}` (tables `news_items`, `ai_analyses`; v1's five demo articles with `SEED_DEMO_DATA=true`), and the daily brief `GET /daily-brief/` — today's brief by the Bangkok calendar date, else yesterday's with `is_fallback: true`, else 404 — with its `GET /daily-brief` 307 (table `daily_briefs`; v1's demo brief with `SEED_DEMO_DATA=true`; no brief is generated yet — that is Epic 7), and the trends endpoints `GET /trends/` (active themes: not superseded, newest article less than 48 h old, newest first) and `GET /trends/{id}` (the theme with its articles newest first; 404 unknown, **410** superseded or archived), with the 307s `GET /trends` → `/trends/` and `GET /trends/{id}/` → `/trends/{id}` (tables `themes`, `theme_articles`; no themes exist until the themes job, Epic 7 Story 7.2, so the list is `[]` — the demo seed writes none, as in v1), and the market endpoints: `GET /market/snapshot` (the stored snapshot or 404 `No market snapshot available`; v1's demo snapshot with `SEED_DEMO_DATA=true`) and `GET /market/sectors` (stored sectors in order, `[]` when none — nothing writes them yet), plus v1's static legacy mock data `GET /market/overview`, `/ticker`, `/indices`, served **only with `SEED_DEMO_DATA=true`** and 404 otherwise (D-112) (tables `market_snapshot`, `sector_performance`; no market-data provider exists — `internal/market` is an interface stub until the owner chooses one, D-052).
+The module is being built story by story (see `../_bmad-output/planning-artifacts/epics-v2.md`). Right now it contains typed configuration, an injectable clock, JSON logging, an HTTP server that answers `GET /` and `GET /health` (and the `GET /health/` 307) like v1, the PostgreSQL foundation: a connection pool, transactions with post-commit hooks, embedded goose migrations and `GET /ready`, the v1 contract types (domain types, pinned timestamp format, DTOs) and the structural parity harness that compares v2 answers with recorded v1 responses, and the news endpoints on PostgreSQL — `GET /news/` (feed), `GET /news/{id}` (one article), `GET /news/categories`, and the v1 307 redirects `GET /news` → `/news/`, `GET /news/{id}/` → `/news/{id}` (tables `news_items`, `ai_analyses`; v1's five demo articles with `SEED_DEMO_DATA=true`), and the daily brief `GET /daily-brief/` — today's brief by the Bangkok calendar date, else yesterday's with `is_fallback: true`, else 404 — with its `GET /daily-brief` 307 (table `daily_briefs`; v1's demo brief with `SEED_DEMO_DATA=true`; no brief is generated yet — that is Epic 7), and the trends endpoints `GET /trends/` (active themes: not superseded, newest article less than 48 h old, newest first) and `GET /trends/{id}` (the theme with its articles newest first; 404 unknown, **410** superseded or archived), with the 307s `GET /trends` → `/trends/` and `GET /trends/{id}/` → `/trends/{id}` (tables `themes`, `theme_articles`; no themes exist until the themes job, Epic 7 Story 7.2, so the list is `[]` — the demo seed writes none, as in v1), and the market endpoints: `GET /market/snapshot` (the stored snapshot or 404 `No market snapshot available`; v1's demo snapshot with `SEED_DEMO_DATA=true`) and `GET /market/sectors` (stored sectors in order, `[]` when none — nothing writes them yet), plus v1's static legacy mock data `GET /market/overview`, `/ticker`, `/indices`, served **only with `SEED_DEMO_DATA=true`** and 404 otherwise (D-112) (tables `market_snapshot`, `sector_performance`; no market-data provider exists — `internal/market` is an interface stub until the owner chooses one, D-052). Machine routes are protected (Story 3.1): with `WEBHOOK_TOKEN` set, `POST /webhooks/news-ingest` and `POST /webhooks/ai-analysis` require `Authorization: Bearer <WEBHOOK_TOKEN>` (401 otherwise) and are rate-limited per client IP (1 request/s, burst 10, 429 with `Retry-After`). Without the token they are not registered (404); v1's other four webhooks are never registered (404). `POST /webhooks/news-ingest` stores an article (Story 3.2): v1's payload and response, duplicates found by `source_url` and then by the normalised content hash (markup, case and spacing ignored) and answered with the existing id, every invalid field in one 422, 413 over 1 MiB (differences from v1 in `../docs/api.md`, "v2 backend"). No analysis is queued yet (AI arrives in Epic 6). `POST /webhooks/ai-analysis` attaches or replaces an article's analysis by hand (Story 3.3): v1's payload and response (`attached` / `updated`), 404 `News item not found` for an unknown article, at most 3 sectors and 5 stocks (more is a 422 — a change from v1), list-element errors with their index, 413 over 1 MiB, `analysis_at` kept as sent; the analysis is stored with `source='webhook'`, so the future AI worker never re-analyses that article, and no Claude call is made (details in `../docs/api.md`, "v2 backend").
 
 ```bash
 docker compose up -d db     # local PostgreSQL 18 on localhost:55432 (dev db "ask", test db "ask_test")
@@ -20,6 +20,9 @@ curl -s localhost:8000/daily-brief/                      # the brief (needs SEED
 curl -s localhost:8000/trends/                           # [] until the themes job (Epic 7, Story 7.2) writes themes
 curl -s localhost:8000/market/snapshot                   # the demo snapshot (SEED_DEMO_DATA=true), or 404 {"detail":"No market snapshot available"}
 curl -s localhost:8000/market/overview                   # v1's legacy demo data with SEED_DEMO_DATA=true, else 404 {"detail":"No market overview available"}
+# needs WEBHOOK_TOKEN in .env (a throwaway local value: openssl rand -hex 32); a second identical call answers "duplicate" with the same event_id
+curl -s -H "Authorization: Bearer $WEBHOOK_TOKEN" -H 'Content-Type: application/json' localhost:8000/webhooks/news-ingest \
+  -d '{"headline":"Test","source":"Me","source_url":"https://example.com/1","published_at":"2026-12-06T09:00:00+07:00","category":"พลังงาน","content":"<p>Some text</p>"}'
 ```
 
 ## Prerequisites
@@ -80,8 +83,11 @@ All configuration comes from environment variables, parsed once at startup by `i
 | `MIGRATE_ON_START` | `true` | `true` or `false`: apply pending migrations before the server starts |
 | `NEWS_RETENTION_DAYS` | `7` | Integer 1–3650: `GET /news/` lists articles published in the last N × 24 h |
 | `SEED_DEMO_DATA` | `false` | `true` or `false`: at startup, write v1's five demo articles (`news-001`…`news-005`, with analyses) and v1's daily brief (dated by the UTC date of the start, like v1), timestamps relative to the start time; rerunning refreshes them (a brief written by the brief job is never overwritten). Dev only — production starts empty |
+| `WEBHOOK_TOKEN` | *(unset)* | Bearer token of `POST /webhooks/*`; at least 32 visible ASCII characters, no spaces. Unset or blank: the webhook routes are not registered (404). Never commit one; generate a throwaway local value with `openssl rand -hex 32` |
+| `INTERNAL_TOKEN` | *(unset)* | Bearer token of `/internal/*` (Epic 4), same rules, and it must differ from `WEBHOOK_TOKEN` (boot fails otherwise, D-221). Unset: those routes are not registered |
+| `TRUSTED_PROXY_HEADER` | *(unset)* | Header the host's proxy writes the client IP into, used only by the machine-route rate limit: `Fly-Client-IP` on Fly.io, `X-Forwarded-For` on Render (the right-most entry is used). Unset, header missing or not an IP: the TCP peer address. Set it only behind such a proxy |
 
-When the configuration is printed or logged, any variable whose name contains `TOKEN`, `KEY`, `PASSWORD` or `URL` is shown as `[REDACTED]`. Errors about those variables name the variable but never repeat its value (`config: DATABASE_URL: required, not set`, `store: DATABASE_URL_DIRECT: invalid connection string (value not shown)`).
+When the configuration is printed or logged, any variable whose name contains `TOKEN`, `KEY`, `PASSWORD` or `URL` is shown as `[REDACTED]`. Errors about those variables name the variable but never repeat its value (`config: DATABASE_URL: required, not set`, `config: WEBHOOK_TOKEN: must be at least 32 characters (value not shown)`, `store: DATABASE_URL_DIRECT: invalid connection string (value not shown)`).
 
 ## Logs
 
@@ -95,10 +101,24 @@ Every line is one JSON object on stdout, with `time` in UTC. The level comes fro
 | `migration` | INFO | `ask migrate status`, one per embedded migration | `migration` (file name), `state` (`applied`/`pending`) |
 | `migration status` | INFO | `ask migrate status`, last line | `db_version`, `pending` |
 | `demo data seeded` | INFO | boot with `SEED_DEMO_DATA=true`, after migrations and before listening | — |
+| `webhook routes disabled: WEBHOOK_TOKEN not set` | INFO | boot without `WEBHOOK_TOKEN`: `/webhooks/*` answer 404 | — |
+| `internal routes disabled: INTERNAL_TOKEN not set` | INFO | boot without `INTERNAL_TOKEN`: `/internal/*` answer 404 | — |
 | `http server started` | INFO | listening | `addr` |
 | `http request` | INFO | after each request | `request_id`, `method`, `path`, `status`, `duration_ms` |
+| `auth rejected: no bearer token` | INFO | a machine route was called without exactly one `Authorization: Bearer <token>` header (missing, other scheme, no `Bearer ` prefix); the client got 401 `{"detail":"Unauthorized"}`. The header value is never logged | `request_id`, `client_ip` |
+| `auth rejected: wrong token` | INFO | a machine route was called with a bearer token that is not the configured one; 401. Neither token is logged | `request_id`, `client_ip` |
+| `rate limited` | INFO | a client IP went over 1 request/s (burst 10) on the machine routes; the client got 429 `{"detail":"Too Many Requests"}` with `Retry-After` (seconds) | `request_id`, `client_ip` |
+| `news ingested` | INFO | `POST /webhooks/news-ingest` stored a new article (200 `created`). The headline and body are never logged | `request_id`, `news_id` |
+| `news ingest duplicate: source_url` | INFO | the article's `source_url` is already stored; nothing changed (200 `duplicate` with the stored article's id) | `request_id`, `news_id` (the stored article) |
+| `news ingest duplicate: content_hash` | INFO | another stored article has the same normalised content (HTML, case and spacing ignored); nothing changed (200 `duplicate`) | `request_id`, `news_id` (the stored article) |
+| `news ingest failed` | ERROR | the ingest could not read or write the database; the client got 500 `{"detail":"Internal Server Error"}` (499 and `request cancelled` if the client had gone) | `request_id`, `err` |
+| `news ingest read failed` | ERROR | the request body could not be read (other than being over 1 MiB, which is a 413 and not logged); 500, or 499 if the client had gone | `request_id`, `err` |
+| `analysis attached` | INFO | `POST /webhooks/ai-analysis` stored the first analysis of an article (200 `attached`). The summary and payload are never logged | `request_id`, `news_id` |
+| `analysis updated` | INFO | `POST /webhooks/ai-analysis` replaced an existing analysis (worker, seed or an earlier webhook) (200 `updated`) | `request_id`, `news_id` |
+| `analysis attach failed` | ERROR | the attach could not read or write the database; 500 `{"detail":"Internal Server Error"}` (499 and `request cancelled` if the client had gone). An unknown article (404) and a 422 add no line; the access line has the status | `request_id`, `err` |
+| `analysis attach read failed` | ERROR | the request body could not be read (other than being over 1 MiB: 413, not logged); 500, or 499 if the client had gone | `request_id`, `err` |
 | `ready check failed` | WARN | `GET /ready` could not run `SELECT 1` within 3 s; the client got 503 `{"status":"unavailable"}` | `request_id`, `err` |
-| `request cancelled` | INFO | the client closed the connection before a database-backed answer (`/news/`, `/news/{id}`, `/daily-brief/`, `/trends/`, `/trends/{id}`, `/market/snapshot`, `/market/sectors`, `/ready`) was ready; nothing is sent, the access line shows status **499** (not a server error) | `request_id`, `err` |
+| `request cancelled` | INFO | the client closed the connection before a database-backed answer (`/news/`, `/news/{id}`, `/daily-brief/`, `/trends/`, `/trends/{id}`, `/market/snapshot`, `/market/sectors`, `/ready`, `POST /webhooks/news-ingest`, `POST /webhooks/ai-analysis`) was ready; nothing is sent, the access line shows status **499** (not a server error) | `request_id`, `err` |
 | `list news failed` | ERROR | `GET /news/` could not read the database; the client got 500 `{"detail":"Internal Server Error"}` | `request_id`, `err` |
 | `get news failed` | ERROR | `GET /news/{id}` could not read the database (an unknown id is a 404, not this); the client got 500 | `request_id`, `err` |
 | `get daily brief failed` | ERROR | `GET /daily-brief/` could not read the database (no brief for today or yesterday is a 404 `No daily brief available`, not this); the client got 500 | `request_id`, `err` |
@@ -122,26 +142,34 @@ internal/clock/        Clock interface (System, Fixed) and clock.Bangkok (embedd
 internal/logx/         JSON logger, standard log keys, logger-in-context helpers (With, From)
 internal/domain/       contract unions and catalogues (catalog.go), Timestamp/Date (pinned wire formats),
                        NewsItem/AIAnalysis/DailyBrief/Theme, MarketSnapshot/SectorPerformance + Validate (market.go),
+                       NewArticle/IngestResult (types.go) + NewArticle.Validate (article.go),
+                       AttachStatus (types.go) + AIAnalysis.Validate and the 3/5 list limits (analysis.go),
+                       normalize.go = NormalizeContent/ContentHash (the only importer of golang.org/x/net/html),
                        sentinel errors, ValidationError
-internal/httpapi/      routes, middleware (request id → access log → recover → CORS → body limit),
+internal/httpapi/      routes, middleware (request id → access log → recover → CORS → body limit; machine routes add
+                       per-IP rate limit → bearer auth in machine.go, registered only when their token is set),
                        JSON 404/405, 307 slash redirects, writeJSON/writeError/writeValidationError,
                        v1 contract DTOs (dto.go), server timeouts, graceful shutdown, /ready, /news/* (news.go), /daily-brief/ (brief.go), /trends/* (trends.go),
-                       /market/* (market.go; legacy/*.json = v1's embedded legacy mock data, only with SEED_DEMO_DATA);
+                       /market/* (market.go; legacy/*.json = v1's embedded legacy mock data, only with SEED_DEMO_DATA),
+                       POST /webhooks/news-ingest and POST /webhooks/ai-analysis (webhooks.go: decode, 422 list, 413, one log line per success);
                        contract_test.go = structural parity harness against testdata/contract
                        (contract_integration_test.go replays the data-backed cases against the seeded test DB)
-internal/service/      rules shared by HTTP and (later) jobs: news.go = the feed's retention window, get by id, sorted categories;
+internal/service/      rules shared by HTTP and (later) jobs: news.go = the feed's retention window, get by id, sorted categories,
+                       Ingest (validate → in one transaction: url lookup → hash lookup → insert ON CONFLICT DO NOTHING → re-read on a lost race);
+                       AttachAnalysis (validate → in one transaction: lock the article → has it an analysis? → upsert as source 'webhook');
                        brief.go = Bangkok "today", yesterday fallback; themes.go = active set and the 48 h / superseded archive rule (410);
                        market.go = stored snapshot and sectors, Bangkok clock for the legacy overview
 internal/market/       market-data Provider interface + "none" only — no provider, job or schedule until the owner chooses one (D-052)
 internal/store/        the only package that imports pgx/sqlc/goose: pool (Open, Ready, Close),
                        WithTx + AfterCommit hooks, migrate.go (goose + advisory lock),
-                       news.go (feed and by-id queries → domain.NewsItem), brief.go (latest brief in a date range → domain.DailyBrief),
+                       news.go (feed and by-id queries → domain.NewsItem; ingest lookups and insert inside a Tx),
+                       analyses.go (attach: article lock + analysis check, webhook upsert — also used by the seed), brief.go (latest brief in a date range → domain.DailyBrief),
                        themes.go (active themes, one theme, its articles → domain.Theme / domain.NewsItem),
                        market.go (snapshot jsonb ↔ domain.MarketSnapshot, validated both ways; sectors),
                        seed.go (v1 demo articles, brief and market snapshot, dev only);
                        testhelpers_integration.go (build tag integration, never in the binary): InsertThemeForTest, InsertSectorsForTest
   migrations/          embedded goose SQL files (NNNNN_<verb>_<object>.sql): news_items, ai_analyses, daily_briefs, themes + theme_articles,
-                       market_snapshot + sector_performance
+                       market_snapshot + sector_performance, 00006 = CHECK stock_impacts is a JSON array
   queries/             all SQL, one file per area → `make generate`
   sqlc/                GENERATED by sqlc — never edit
 docker-compose.yml     local postgres:18 (port 55432); docker/initdb/ creates ask_test

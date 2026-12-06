@@ -4,7 +4,10 @@
 // errors. It imports no other internal package.
 package domain
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // Category values are the v1 contract (schemas.py NewsCategory, frontend
 // types/index.ts). The English names in the PRD are display labels only (D-035).
@@ -25,6 +28,16 @@ func Categories() []Category { return slices.Clone(categories) }
 
 func (c Category) Valid() bool { return slices.Contains(categories, c) }
 
+// CategoryLiteralMsg is Pydantic's literal_error message for a category
+// outside the five, used by every 422 that names the field.
+func CategoryLiteralMsg() string {
+	quoted := make([]string, 0, len(categories))
+	for _, c := range categories {
+		quoted = append(quoted, "'"+string(c)+"'")
+	}
+	return "Input should be " + strings.Join(quoted[:len(quoted)-1], ", ") + " or " + quoted[len(quoted)-1]
+}
+
 type Sentiment string
 
 const (
@@ -38,6 +51,16 @@ var sentiments = []Sentiment{SentimentBullish, SentimentBearish, SentimentNeutra
 func Sentiments() []Sentiment { return slices.Clone(sentiments) }
 
 func (s Sentiment) Valid() bool { return slices.Contains(sentiments, s) }
+
+// SentimentLiteralMsg is Pydantic's literal_error message for a sentiment
+// outside the union.
+func SentimentLiteralMsg() string {
+	quoted := make([]string, 0, len(sentiments))
+	for _, s := range sentiments {
+		quoted = append(quoted, "'"+string(s)+"'")
+	}
+	return "Input should be " + strings.Join(quoted[:len(quoted)-1], ", ") + " or " + quoted[len(quoted)-1]
+}
 
 type Direction string
 

@@ -161,13 +161,16 @@ func replay(t testing.TB, h http.Handler, fx fixture, subst map[string]string) r
 	return recorded{requestURL: target, subst: subst, status: rec.Code, header: rec.Header(), body: rec.Body.Bytes()}
 }
 
-func assertParity(t *testing.T, h http.Handler, name string, subst map[string]string) {
+// assertParity replays the fixture and compares; it returns v2's response so a
+// caller can read an id v2 generated (the ingest block).
+func assertParity(t *testing.T, h http.Handler, name string, subst map[string]string) recorded {
 	t.Helper()
 	fx := loadFixture(t, name)
 	got := replay(t, h, fx, subst)
 	if mismatches := compareResponse(fx, got, caseExceptions[name]); len(mismatches) > 0 {
 		t.Errorf("%s: v2 differs from v1 (%s %s):\n  %s", name, fx.Request.Method, fx.Request.Path, strings.Join(mismatches, "\n  "))
 	}
+	return got
 }
 
 func compareResponse(fx fixture, got recorded, rules pathRules) []string {
@@ -501,12 +504,12 @@ var replayedNow = []string{
 // (contract_integration_test.go, tag integration) against the seeded test
 // database with clock.Fixed at the recording instant, in this order. The
 // router-level cases run here too, so they are proven on the full stack (D-095).
-// pendingCase must stay last: its article is inserted just before it is
-// replayed (no ingest until Story 3.2), so no list case may see it. The fixture
+// ingestBlock must stay last: its article goes through the real webhook, so no
+// list case may see it. The fixture
 // themes are inserted just before themesCase (no themes job until Epic 7), so
 // trends-list-empty must come before it; likewise the fixture sectors just
 // before sectorsCase (no market provider, D-052), after market-sectors-empty.
-var replayedWithDB = []string{
+var replayedWithDB = slices.Concat([]string{
 	"news-list-default",
 	"news-list-category-interest-rates",
 	"news-list-category-energy",
@@ -539,11 +542,42 @@ var replayedWithDB = []string{
 	"market-ticker",
 	"market-indices",
 	sectorsCase,
-	pendingCase,
+}, ingestBlock)
+
+// ingestBlock is the webhook cases in v1 recording order. Story 3.2: the
+// article is created through the real webhook, then read while its analysis
+// is pending, then sent again (duplicate by URL), a seed article's content
+// under a new URL (duplicate by content, news-001), and two invalid payloads.
+// Story 3.3 (D-243): an analysis is attached to that article, the article is
+// read with it, the analysis is replaced, then an unknown id (404) and a bad
+// sentiment (422). Every case after the first swaps v1's event_id for the one
+// v2 generated (rule d). The block sends 9 webhook POSTs from one client IP:
+// inside the guard's burst of 10 with the frozen limiter clock, so a tenth
+// webhook case needs a second client IP or a clock advance.
+var ingestBlock = []string{
+	ingestCreatedCase,
+	"news-item-pending",
+	"webhook-news-ingest-duplicate-url",
+	"webhook-news-ingest-duplicate-content",
+	"webhook-news-ingest-missing-field",
+	"webhook-news-ingest-bad-url",
+	"webhook-ai-analysis-attached",
+	"news-item-attached",
+	"webhook-ai-analysis-updated",
+	"webhook-ai-analysis-not-found",
+	"webhook-ai-analysis-bad-sentiment",
 }
 
-// pendingCase is GET /news/{id} of an article whose analysis has not arrived.
-const pendingCase = "news-item-pending"
+const ingestCreatedCase = "webhook-news-ingest-created"
+
+// ingestBlockIsLast checks that nothing runs after the ingest block, whose
+// article would change the list cases.
+func ingestBlockIsLast() error {
+	if len(replayedWithDB) < len(ingestBlock) || !slices.Equal(replayedWithDB[len(replayedWithDB)-len(ingestBlock):], ingestBlock) {
+		return fmt.Errorf("the ingest block %v must be the last DB cases: its article would change the list cases", ingestBlock)
+	}
+	return nil
+}
 
 // themesCase is the first trends case recorded after v1 received the themes
 // in themeInputs; the DB run inserts the same rows just before it.
@@ -565,19 +599,9 @@ const sectorInput = "webhook-sector-performance"
 var fixtureOwners = map[string]string{
 	// v1-only webhooks (dropped in v2, D-047): their request bodies are the rows
 	// the DB run inserts through a test-only store helper (D-081); never replayed.
-	"webhook-themes-active-created":         "2.5 (input only: themeInputs)",
-	"webhook-themes-archived-created":       "2.5 (input only: themeInputs)",
-	"webhook-sector-performance":            "2.6 (input only: sectorInput)",
-	"webhook-news-ingest-created":           "3.2",
-	"webhook-news-ingest-duplicate-url":     "3.2",
-	"webhook-news-ingest-duplicate-content": "3.2",
-	"webhook-news-ingest-missing-field":     "3.2",
-	"webhook-news-ingest-bad-url":           "3.2",
-	"webhook-ai-analysis-attached":          "3.3",
-	"news-item-attached":                    "3.3",
-	"webhook-ai-analysis-updated":           "3.3",
-	"webhook-ai-analysis-not-found":         "3.3",
-	"webhook-ai-analysis-bad-sentiment":     "3.3",
+	"webhook-themes-active-created":   "2.5 (input only: themeInputs)",
+	"webhook-themes-archived-created": "2.5 (input only: themeInputs)",
+	"webhook-sector-performance":      "2.6 (input only: sectorInput)",
 }
 
 func TestContractParity(t *testing.T) {
@@ -621,8 +645,8 @@ func TestContractFixtureInventory(t *testing.T) {
 		}
 	}
 	// Also checked by the integration test itself; here so a reorder fails plain `go test`.
-	if slices.Index(replayedWithDB, pendingCase) != len(replayedWithDB)-1 {
-		t.Errorf("%s must be the last DB case: its article would change the list cases", pendingCase)
+	if err := ingestBlockIsLast(); err != nil {
+		t.Error(err)
 	}
 	if err := themesOrder(); err != nil {
 		t.Error(err)

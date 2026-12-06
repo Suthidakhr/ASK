@@ -5,8 +5,6 @@ package httpapi
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -16,7 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"uuid"
 
 	"github.com/jackc/pgx/v5"
 
@@ -73,27 +70,42 @@ func seededHandlerAt(t *testing.T, now time.Time) (http.Handler, *bytes.Buffer) 
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
+	news := service.NewNews(db, clock.Fixed{T: now}, 7) // the recorder set NEWS_RETENTION_DAYS=7
+	token := throwawayToken(t)
 	h := NewHandler(logx.New(&logs, slog.LevelDebug), testOrigins, Deps{
 		Ready:  db,
-		News:   service.NewNews(db, clock.Fixed{T: now}, 7), // the recorder set NEWS_RETENTION_DAYS=7
+		News:   news,
+		Ingest: news,
+		Attach: news,
 		Brief:  service.NewBrief(db, clock.Fixed{T: now}),
 		Themes: service.NewThemes(db, clock.Fixed{T: now}),
 		Market: service.NewMarket(db, clock.Fixed{T: now}),
 		// As main does with SEED_DEMO_DATA=true, which the seed above stands for.
 		LegacyMarket: true,
+		Machine:      MachineAuth{WebhookToken: token},
 	})
-	return h, &logs
+	return withBearer(h, token), &logs
 }
 
-// Stories 2.3a/2.3b/2.4/2.5/2.6: every recorded /news* case (list, 422s,
-// categories, detail, 404, redirect, pending article), the daily brief and its
-// redirect, the trends cases (empty list, then the fixture themes: list,
-// active, 410, 404, redirect), every /market/* case (seeded snapshot, empty
-// sectors, legacy data, then the fixture sectors) and the router-level 404/405
-// cases, against the seed.
+// withBearer authenticates every request, as the webhook caller does; the
+// public routes ignore the header. replay itself sends none.
+func withBearer(h http.Handler, token string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Authorization", "Bearer "+token)
+		h.ServeHTTP(w, r)
+	})
+}
+
+// Stories 2.3a/2.3b/2.4/2.5/2.6/3.2/3.3: every recorded /news* case (list, 422s,
+// categories, detail, 404, redirect), the daily brief and its redirect, the
+// trends cases (empty list, then the fixture themes: list, active, 410, 404,
+// redirect), every /market/* case (seeded snapshot, empty sectors, legacy data,
+// then the fixture sectors), the router-level 404/405 cases and, last, the
+// webhook block (news-ingest, then ai-analysis) through the real webhooks,
+// against the seed.
 func TestContractParityWithDatabase(t *testing.T) {
-	if slices.Index(replayedWithDB, pendingCase) != len(replayedWithDB)-1 {
-		t.Fatalf("%s must be the last DB case: its article would change the list cases", pendingCase)
+	if err := ingestBlockIsLast(); err != nil {
+		t.Fatal(err)
 	}
 	if err := themesOrder(); err != nil {
 		t.Fatal(err)
@@ -102,16 +114,24 @@ func TestContractParityWithDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, logs := seededHandler(t)
+	var ingestSubst map[string]string // v1 event_id → v2's, once the article is created
 	for _, name := range replayedWithDB {
 		t.Run(name, func(t *testing.T) {
 			var subst map[string]string
-			switch name {
-			case pendingCase:
-				subst = insertPendingArticle(t, name)
-			case themesCase:
+			switch {
+			case name == themesCase:
 				insertFixtureThemes(t)
-			case sectorsCase:
+			case name == sectorsCase:
 				insertFixtureSectors(t)
+			case name == ingestCreatedCase:
+				// Compared by UUIDv4 format (rule d); the id is then substituted.
+				ingestSubst = createdEventIDs(t, name, assertParity(t, h, name, nil))
+				return
+			case slices.Contains(ingestBlock, name):
+				if ingestSubst == nil {
+					t.Fatalf("%s needs the id v2 generated in %s, which failed", name, ingestCreatedCase)
+				}
+				subst = ingestSubst
 			}
 			assertParity(t, h, name, subst)
 		})
@@ -121,52 +141,18 @@ func TestContractParityWithDatabase(t *testing.T) {
 	}
 }
 
-// insertPendingArticle stores the article of a GET /news/{id} fixture as a
-// news_items row without an analysis — what ingest (Story 3.2) will write — under
-// a fresh UUIDv4, and returns the substitution fixture id → that id, so the
-// replay asks for v2's id and the body must carry exactly it (rule d).
-func insertPendingArticle(t *testing.T, name string) map[string]string {
+// createdEventIDs maps the event_id v1 generated in fixture name to the one v2
+// answered, for the later cases that carry it.
+func createdEventIDs(t *testing.T, name string, got recorded) map[string]string {
 	t.Helper()
-	fx := loadFixture(t, name)
-	var a struct {
-		ID           string          `json:"id"`
-		Headline     string          `json:"headline"`
-		Summary      string          `json:"summary"`
-		SourceURL    string          `json:"source_url"`
-		Content      string          `json:"content"`
-		Category     domain.Category `json:"category"`
-		PublishedAt  time.Time       `json:"published_at"`
-		Source       string          `json:"source"`
-		AIAnalysis   json.RawMessage `json:"ai_analysis"`
-		StockImpacts json.RawMessage `json:"stock_impacts"`
-		Featured     bool            `json:"featured"`
-	}
-	if err := json.Unmarshal(fx.Response.Body, &a); err != nil {
+	var v1, v2 WebhookIngestResponse
+	if err := json.Unmarshal(loadFixture(t, name).Response.Body, &v1); err != nil {
 		t.Fatal(err)
 	}
-	if string(a.AIAnalysis) != "null" {
-		t.Fatalf("%s: fixture article has an analysis; this helper inserts pending articles only", name)
+	if err := json.Unmarshal(got.body, &v2); err != nil || v2.EventID == "" {
+		t.Fatalf("%s: no event_id in v2's response %s (%v)", name, got.body, err)
 	}
-	if string(a.StockImpacts) != "[]" {
-		// The INSERT relies on the column default '[]'.
-		t.Fatalf("%s: fixture article has stock_impacts %s; this helper inserts none", name, a.StockImpacts)
-	}
-	id := uuid.NewV4().String() // v1 ids are UUIDv4; New() does not promise a version
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, os.Getenv("TEST_DATABASE_URL"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	hash := sha256.Sum256([]byte(a.Content))
-	_, err = conn.Exec(ctx, `INSERT INTO news_items
-		(id, headline, summary, source, source_url, content, content_hash, category, published_at, featured)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		id, a.Headline, a.Summary, a.Source, a.SourceURL, a.Content, hex.EncodeToString(hash[:]), string(a.Category), a.PublishedAt, a.Featured)
-	if err != nil {
-		t.Fatalf("insert %s article: %v", name, err)
-	}
-	return map[string]string{a.ID: id}
+	return map[string]string{v1.EventID: v2.EventID}
 }
 
 // insertFixtureThemes stores the themes the fixture script pushed to v1 through

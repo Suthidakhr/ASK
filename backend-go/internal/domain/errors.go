@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 )
 
@@ -14,9 +15,11 @@ var (
 )
 
 // FieldError names one invalid input field by its contract (JSON) name. httpapi
-// adds the "query"/"body" prefix of the FastAPI loc.
+// adds the "query"/"body" prefix of the FastAPI loc. Index is the element of a
+// list field (FastAPI's integer loc element, D-239); nil for the field itself.
 type FieldError struct {
 	Field string
+	Index *int
 	Msg   string
 	Type  string
 }
@@ -29,7 +32,11 @@ type ValidationError struct {
 func (e *ValidationError) Error() string {
 	parts := make([]string, 0, len(e.Fields))
 	for _, f := range e.Fields {
-		parts = append(parts, f.Field+": "+f.Msg)
+		name := f.Field
+		if f.Index != nil {
+			name += "[" + strconv.Itoa(*f.Index) + "]"
+		}
+		parts = append(parts, name+": "+f.Msg)
 	}
 	return "validation failed: " + strings.Join(parts, "; ")
 }

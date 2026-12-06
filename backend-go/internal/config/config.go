@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/textproto"
 	"net/url"
 	"os"
 	"strconv"
@@ -20,10 +21,14 @@ const (
 	envMigrateOnStart    = "MIGRATE_ON_START"
 	envNewsRetentionDays = "NEWS_RETENTION_DAYS"
 	envSeedDemoData      = "SEED_DEMO_DATA"
+	envWebhookAuth       = "WEBHOOK_TOKEN"
+	envInternalAuth      = "INTERNAL_TOKEN"
+	envTrustedProxy      = "TRUSTED_PROXY_HEADER"
 
 	defaultPort          = 8000
 	defaultAllowedOrigin = "http://localhost:3000"
 	defaultRetentionDays = 7
+	minTokenLength       = 32
 
 	redacted = "[REDACTED]"
 )
@@ -43,6 +48,13 @@ type Config struct {
 	NewsRetentionDays int `env:"NEWS_RETENTION_DAYS"`
 	// SeedDemoData writes v1's demo articles and daily brief at startup; dev only (D-025).
 	SeedDemoData bool `env:"SEED_DEMO_DATA"`
+	// WebhookToken and InternalToken are the bearer tokens of /webhooks/* and
+	// /internal/*; empty means those routes are not registered (D-047).
+	WebhookToken  string `env:"WEBHOOK_TOKEN"`
+	InternalToken string `env:"INTERNAL_TOKEN"`
+	// TrustedProxyHeader names the header the host's proxy puts the client IP
+	// in, canonicalised; empty means RemoteAddr is the client (D-094).
+	TrustedProxyHeader string `env:"TRUSTED_PROXY_HEADER"`
 }
 
 func Load() (Config, error) {
@@ -90,16 +102,78 @@ func load(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, fmt.Errorf("config: %s: %w", envSeedDemoData, err)
 	}
 
+	webhookToken, err := parseToken(get(envWebhookAuth))
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %s: %w", envWebhookAuth, err)
+	}
+	internalToken, err := parseToken(get(envInternalAuth))
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %s: %w", envInternalAuth, err)
+	}
+	// Separate tokens are the point (D-218): a leaked webhook token must not
+	// open the operator API.
+	if internalToken != "" && internalToken == webhookToken {
+		return Config{}, fmt.Errorf("config: %s: must differ from %s (value not shown)", envInternalAuth, envWebhookAuth)
+	}
+	trustedProxy, err := parseHeaderName(get(envTrustedProxy))
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %s: %w", envTrustedProxy, err)
+	}
+
 	return Config{
-		Port:              port,
-		LogLevel:          level,
-		AllowedOrigins:    origins,
-		DatabaseURL:       databaseURL,
-		DatabaseURLDirect: databaseURLDirect,
-		MigrateOnStart:    migrateOnStart,
-		NewsRetentionDays: retentionDays,
-		SeedDemoData:      seedDemoData,
+		Port:               port,
+		LogLevel:           level,
+		AllowedOrigins:     origins,
+		DatabaseURL:        databaseURL,
+		DatabaseURLDirect:  databaseURLDirect,
+		MigrateOnStart:     migrateOnStart,
+		NewsRetentionDays:  retentionDays,
+		SeedDemoData:       seedDemoData,
+		WebhookToken:       webhookToken,
+		InternalToken:      internalToken,
+		TrustedProxyHeader: trustedProxy,
 	}, nil
+}
+
+// parseToken never puts the value in its error (D-152). A token is sent in an
+// Authorization header, so it must be visible ASCII without spaces; the length
+// floor refuses guessable values such as "test" in a deployed environment (D-217).
+func parseToken(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if len(raw) < minTokenLength {
+		return "", fmt.Errorf("must be at least %d characters (value not shown)", minTokenLength)
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x21 || raw[i] > 0x7e {
+			return "", errors.New("must be visible ASCII characters without spaces (value not shown)")
+		}
+	}
+	return raw, nil
+}
+
+// parseHeaderName accepts any HTTP field name (RFC 9110 token) and returns it
+// in Go's canonical form, the form net/http stores request headers under.
+func parseHeaderName(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	for i := 0; i < len(raw); i++ {
+		if !isTokenChar(raw[i]) {
+			return "", fmt.Errorf("must be an HTTP header name such as Fly-Client-IP or X-Forwarded-For, got %q", raw)
+		}
+	}
+	return textproto.CanonicalMIMEHeaderKey(raw), nil
+}
+
+func isTokenChar(c byte) bool {
+	switch {
+	case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		return true
+	default:
+		return strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
+	}
 }
 
 // required never puts the value in its error: required variables are
@@ -219,6 +293,9 @@ func (c Config) fields() []field {
 		{envMigrateOnStart, strconv.FormatBool(c.MigrateOnStart)},
 		{envNewsRetentionDays, strconv.Itoa(c.NewsRetentionDays)},
 		{envSeedDemoData, strconv.FormatBool(c.SeedDemoData)},
+		{envWebhookAuth, c.WebhookToken},
+		{envInternalAuth, c.InternalToken},
+		{envTrustedProxy, c.TrustedProxyHeader},
 	}
 }
 

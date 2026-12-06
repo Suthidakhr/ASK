@@ -5,7 +5,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -37,6 +39,9 @@ func setDatabaseEnv(t *testing.T) {
 	t.Setenv("ALLOWED_ORIGINS", "")
 	t.Setenv("SEED_DEMO_DATA", "")
 	t.Setenv("NEWS_RETENTION_DAYS", "")
+	t.Setenv("WEBHOOK_TOKEN", "")
+	t.Setenv("INTERNAL_TOKEN", "")
+	t.Setenv("TRUSTED_PROXY_HEADER", "")
 }
 
 // resetDatabase drops the application tables and goose's version table, so a
@@ -106,18 +111,40 @@ type response struct {
 }
 
 func get(url string) (response, error) {
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	return do(http.MethodGet, url, "")
+}
+
+// do sends one request; auth, when not empty, is the Authorization header.
+// Non-GET requests carry the body {}.
+func do(method, url, auth string) (response, error) {
+	body := ""
+	if method != http.MethodGet {
+		body = `{}`
+	}
+	return doBody(method, url, auth, body)
+}
+
+// doBody is do with an explicit body; an empty body sends none.
+func doBody(method, url, auth, body string) (response, error) {
+	var reqBody io.Reader
+	if body != "" {
+		reqBody = strings.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(context.Background(), method, url, reqBody)
 	if err != nil {
 		return response{}, err
+	}
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
 	}
 	resp, err := http.DefaultTransport.RoundTrip(req)
 	if err != nil {
 		return response{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	var body bytes.Buffer
-	_, err = body.ReadFrom(resp.Body)
-	return response{status: resp.StatusCode, requestID: resp.Header.Get("X-Request-ID"), body: body.String()}, err
+	var respBody bytes.Buffer
+	_, err = respBody.ReadFrom(resp.Body)
+	return response{status: resp.StatusCode, requestID: resp.Header.Get("X-Request-ID"), body: respBody.String()}, err
 }
 
 // startServer runs run() in the background and waits until /health answers.
@@ -231,6 +258,14 @@ func TestRunServesUntilCancelled(t *testing.T) {
 			t.Errorf("GET %s = %d %s, want %d %s", path, resp.status, resp.body, wantStatus, want)
 		}
 	}
+	// WEBHOOK_TOKEN unset: the webhook routes do not exist (D-047).
+	resp, err = do(http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+"/webhooks/news-ingest", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.status != http.StatusNotFound || resp.body != `{"detail":"Not Found"}` {
+		t.Errorf("POST /webhooks/news-ingest without WEBHOOK_TOKEN = %d %s, want 404", resp.status, resp.body)
+	}
 	out := stop()
 
 	lines := logLines(t, out)
@@ -242,12 +277,12 @@ func TestRunServesUntilCancelled(t *testing.T) {
 			}
 		case "migrations applied":
 			// A fresh database: every embedded migration runs.
-			if e["applied"] != float64(5) || e["db_version"] != float64(5) {
+			if e["applied"] != float64(6) || e["db_version"] != float64(6) {
 				t.Errorf("unexpected migrations line: %v", e)
 			}
 		case "http request":
 			want := float64(http.StatusOK)
-			if p := e["path"]; p == "/daily-brief/" || (strings.HasPrefix(p.(string), "/market/") && p != "/market/sectors") {
+			if p := e["path"]; p == "/daily-brief/" || p == "/webhooks/news-ingest" || (strings.HasPrefix(p.(string), "/market/") && p != "/market/sectors") {
 				want = http.StatusNotFound
 			}
 			if e["status"] != want {
@@ -256,7 +291,10 @@ func TestRunServesUntilCancelled(t *testing.T) {
 		}
 	}
 	counts := countMessages(lines)
-	want := map[string]int{"service configured": 1, "migrations applied": 1, "demo data seeded": 0, "http server started": 1, "http request": 10, "shutting down": 1, "server stopped": 1}
+	want := map[string]int{
+		"service configured": 1, "migrations applied": 1, "demo data seeded": 0, "http server started": 1, "http request": 11, "shutting down": 1, "server stopped": 1,
+		"webhook routes disabled: WEBHOOK_TOKEN not set": 1, "internal routes disabled: INTERNAL_TOKEN not set": 1,
+	}
 	for msg, n := range want {
 		if counts[msg] != n {
 			t.Errorf("log has %d %q lines, want %d:\n%s", counts[msg], msg, n, out)
@@ -271,6 +309,76 @@ func TestRunServesUntilCancelled(t *testing.T) {
 	}
 	if strings.Join(order, ",") != "migrations applied,http server started" {
 		t.Errorf("boot order = %v, want migrations before listening", order)
+	}
+}
+
+// With WEBHOOK_TOKEN set the webhooks exist behind the bearer check: a valid
+// article is created, the same delivery again is a duplicate of it, and
+// neither the token nor the article reaches the log. The token is a fresh
+// random value (no real secret).
+func TestRunProtectsWebhooksWithToken(t *testing.T) {
+	port := freePort(t)
+	setDatabaseEnv(t)
+	resetDatabase(t)
+	t.Setenv("PORT", strconv.Itoa(port))
+	token := rand.Text() + rand.Text()
+	t.Setenv("WEBHOOK_TOKEN", token)
+
+	stop := startServer(t, port)
+	url := "http://127.0.0.1:" + strconv.Itoa(port) + "/webhooks/news-ingest"
+	const headline = "integration-headline-marker"
+	payload := `{"headline":"` + headline + `","source":"S","source_url":"https://x.test/run","published_at":"2026-06-21T16:00:00+07:00","category":"พลังงาน","content":"integration body marker"}`
+	for _, auth := range []string{"", "Bearer " + rand.Text()} {
+		resp, err := doBody(http.MethodPost, url, auth, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.status != http.StatusUnauthorized {
+			t.Errorf("POST with %d-byte Authorization = %d %s, want 401", len(auth), resp.status, resp.body)
+		}
+	}
+	var ids []string
+	for i, want := range []string{"created", "duplicate"} {
+		resp, err := doBody(http.MethodPost, url, "Bearer "+token, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct {
+			EventID string `json:"event_id"`
+			Status  string `json:"status"`
+		}
+		if resp.status != http.StatusOK || json.Unmarshal([]byte(resp.body), &body) != nil || body.Status != want || body.EventID == "" {
+			t.Fatalf("delivery %d = %d %s, want 200 %s", i+1, resp.status, resp.body, want)
+		}
+		ids = append(ids, body.EventID)
+	}
+	if ids[0] != ids[1] {
+		t.Errorf("event ids %v, want the retry to report the created article", ids)
+	}
+	analysisURL := "http://127.0.0.1:" + strconv.Itoa(port) + "/webhooks/ai-analysis"
+	const summary = "integration-summary-marker"
+	analysis := `{"news_id":"` + ids[0] + `","summary":"` + summary + `","affected_sectors":["Energy"],"affected_stocks":["PTT"],"sentiment":"neutral","analysis_at":"2026-06-21T17:00:00+07:00"}`
+	for i, want := range []string{`{"status":"attached"}`, `{"status":"updated"}`} {
+		resp, err := doBody(http.MethodPost, analysisURL, "Bearer "+token, analysis)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.status != http.StatusOK || resp.body != want {
+			t.Fatalf("analysis delivery %d = %d %s, want 200 %s", i+1, resp.status, resp.body, want)
+		}
+	}
+	out := stop()
+	for _, secret := range []string{token, headline, "integration body marker", summary} {
+		if strings.Contains(out, secret) {
+			t.Errorf("%q appears in the log:\n%s", secret, out)
+		}
+	}
+	counts := countMessages(logLines(t, out))
+	if counts["webhook routes disabled: WEBHOOK_TOKEN not set"] != 0 || counts["internal routes disabled: INTERNAL_TOKEN not set"] != 1 ||
+		counts["auth rejected: no bearer token"] != 1 || counts["auth rejected: wrong token"] != 1 ||
+		counts["news ingested"] != 1 || counts["news ingest duplicate: source_url"] != 1 ||
+		counts["analysis attached"] != 1 || counts["analysis updated"] != 1 {
+		t.Errorf("unexpected machine-route lines:\n%s", out)
 	}
 }
 
@@ -324,17 +432,17 @@ func TestRunMigrateCommands(t *testing.T) {
 			if counts["migrations applied"] != 1 || counts["http server started"] != 0 {
 				t.Errorf("run(%q) log:\n%s", args, out.String())
 			}
-			wantApplied := float64(5) // first run on the empty database, then a no-op
+			wantApplied := float64(6) // first run on the empty database, then a no-op
 			if i > 0 {
 				wantApplied = 0
 			}
 			for _, e := range lines {
-				if e["msg"] == "migrations applied" && (e["applied"] != wantApplied || e["db_version"] != float64(5)) {
-					t.Errorf("run #%d %q: %v, want applied %v at version 5", i, args, e, wantApplied)
+				if e["msg"] == "migrations applied" && (e["applied"] != wantApplied || e["db_version"] != float64(6)) {
+					t.Errorf("run #%d %q: %v, want applied %v at version 6", i, args, e, wantApplied)
 				}
 			}
 		case "status":
-			if counts["migration status"] != 1 || counts["migration"] != 5 {
+			if counts["migration status"] != 1 || counts["migration"] != 6 {
 				t.Errorf("run(%q) log:\n%s", args, out.String())
 			}
 		}

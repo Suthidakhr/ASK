@@ -78,10 +78,12 @@ const (
 	locBody  locSource = "body"
 )
 
+// Loc holds strings and, for a list element, its int index: FastAPI writes
+// ["body","affected_sectors",1] with a JSON number (D-239).
 type validationItem struct {
-	Loc  []string `json:"loc"`
-	Msg  string   `json:"msg"`
-	Type string   `json:"type"`
+	Loc  []any  `json:"loc"`
+	Msg  string `json:"msg"`
+	Type string `json:"type"`
 }
 
 type validationBody struct {
@@ -89,12 +91,21 @@ type validationBody struct {
 }
 
 // writeValidationError answers 422 in FastAPI's request-validation shape. Parity
-// compares only loc; msg and type wording is not part of the contract.
+// compares only loc; msg and type wording is not part of the contract. A field
+// error without a field is about the whole source: loc ["body"] for a body
+// that is not a JSON object (D-223).
 func writeValidationError(w http.ResponseWriter, r *http.Request, src locSource, ve *domain.ValidationError) {
 	items := []validationItem{}
 	if ve != nil {
 		for _, f := range ve.Fields {
-			items = append(items, validationItem{Loc: []string{string(src), f.Field}, Msg: f.Msg, Type: f.Type})
+			loc := []any{string(src)}
+			if f.Field != "" {
+				loc = append(loc, f.Field)
+			}
+			if f.Index != nil {
+				loc = append(loc, *f.Index)
+			}
+			items = append(items, validationItem{Loc: loc, Msg: f.Msg, Type: f.Type})
 		}
 	}
 	writeJSON(w, r, http.StatusUnprocessableEntity, validationBody{Detail: items})

@@ -114,15 +114,23 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 		logger.Info("demo data seeded")
 	}
 
+	news := service.NewNews(db, clk, cfg.NewsRetentionDays)
 	deps := httpapi.Deps{
 		Ready:  db,
-		News:   service.NewNews(db, clk, cfg.NewsRetentionDays),
+		News:   news,
+		Ingest: news,
+		Attach: news,
 		Brief:  service.NewBrief(db, clk),
 		Themes: service.NewThemes(db, clk),
 		Market: service.NewMarket(db, clk),
 		// The legacy /market/overview, /ticker, /indices mock data is demo data:
 		// only with the demo seed (D-112 ⏳ OWNER default, D-025).
 		LegacyMarket: cfg.SeedDemoData,
+		Machine: httpapi.MachineAuth{
+			WebhookToken:       cfg.WebhookToken,
+			InternalToken:      cfg.InternalToken,
+			TrustedProxyHeader: cfg.TrustedProxyHeader,
+		},
 	}
 	srv := httpapi.NewServer(httpapi.NewHandler(logger, cfg.AllowedOrigins, deps), logger)
 	ln, err := net.Listen("tcp", net.JoinHostPort("", strconv.Itoa(cfg.Port)))

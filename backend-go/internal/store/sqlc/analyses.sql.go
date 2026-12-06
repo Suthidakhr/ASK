@@ -11,7 +11,36 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const upsertSeedAnalysis = `-- name: UpsertSeedAnalysis :exec
+const lockNewsForAnalysis = `-- name: LockNewsForAnalysis :one
+SELECT id FROM news_items WHERE id = $1 FOR UPDATE
+`
+
+// Attach step 1 (D-236, D-244): locks the article row until the transaction
+// ends; a concurrent attach for the same article waits here. No row: unknown
+// article. The analysis check must be the NEXT statement: under READ COMMITTED
+// a statement keeps the snapshot it started with, so an EXISTS in this one
+// would miss the analysis the other attach committed while we waited.
+func (q *Queries) LockNewsForAnalysis(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, lockNewsForAnalysis, id)
+	var id_2 string
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
+const newsHasAnalysis = `-- name: NewsHasAnalysis :one
+SELECT EXISTS (SELECT 1 FROM ai_analyses WHERE news_id = $1) AS has_analysis
+`
+
+// Attach step 2: run after LockNewsForAnalysis, so it sees a concurrent
+// attach's committed analysis (D-244).
+func (q *Queries) NewsHasAnalysis(ctx context.Context, newsID string) (bool, error) {
+	row := q.db.QueryRow(ctx, newsHasAnalysis, newsID)
+	var has_analysis bool
+	err := row.Scan(&has_analysis)
+	return has_analysis, err
+}
+
+const upsertWebhookAnalysis = `-- name: UpsertWebhookAnalysis :exec
 INSERT INTO ai_analyses (
     news_id, summary, affected_sectors, affected_stocks, sentiment,
     analysis_at, source, created_at, updated_at
@@ -34,7 +63,7 @@ ON CONFLICT (news_id) DO UPDATE SET
     updated_at           = EXCLUDED.updated_at
 `
 
-type UpsertSeedAnalysisParams struct {
+type UpsertWebhookAnalysisParams struct {
 	NewsID          string
 	Summary         string
 	AffectedSectors []string
@@ -44,10 +73,12 @@ type UpsertSeedAnalysisParams struct {
 	Now             pgtype.Timestamptz
 }
 
-// Dev demo seed only. Stored as source 'webhook' (an analysis not produced by
-// our worker): never re-analysed, never counted in the 5-min metric.
-func (q *Queries) UpsertSeedAnalysis(ctx context.Context, arg UpsertSeedAnalysisParams) error {
-	_, err := q.db.Exec(ctx, upsertSeedAnalysis,
+// POST /webhooks/ai-analysis and the dev demo seed (D-237). Stored as source
+// 'webhook' (an analysis not produced by our worker): it replaces any existing
+// analysis, also a worker one, and is never re-analysed. created_at is kept on
+// update; analysis_at is the caller's (D-096).
+func (q *Queries) UpsertWebhookAnalysis(ctx context.Context, arg UpsertWebhookAnalysisParams) error {
+	_, err := q.db.Exec(ctx, upsertWebhookAnalysis,
 		arg.NewsID,
 		arg.Summary,
 		arg.AffectedSectors,

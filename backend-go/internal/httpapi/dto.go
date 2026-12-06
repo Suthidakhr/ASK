@@ -1,12 +1,16 @@
 package httpapi
 
-import "github.com/Suthidakhr/ASK/backend-go/internal/domain"
+import (
+	"encoding/json"
+
+	"github.com/Suthidakhr/ASK/backend-go/internal/domain"
+)
 
 // DTOs are the frozen v1 contract (backend/app/models/schemas.py): one per v1
 // response model that v2 serves, same JSON names in the same order, never
 // omitempty. Nullable fields are pointers and encode as null; slices go through
 // nonNil so an empty list encodes as [] (a nil slice would encode as null).
-// Inbound payloads arrive with the webhooks (Epic 3); the legacy market
+// Inbound payloads (webhooks) are raw JSON per field; the legacy market
 // endpoints decode embedded v1 JSON into their own structs (market.go).
 
 func nonNil[T any](xs []T) []T {
@@ -116,13 +120,39 @@ type SectorPerformanceDTO struct {
 	UpdatedAt    domain.Timestamp `json:"updated_at"`
 }
 
+// NewsIngestPayload is v1's NewsIngestPayload (POST /webhooks/news-ingest).
+// Every field stays raw JSON so the handler can tell missing (nil) from null
+// from a value and list every invalid field at once, as FastAPI does; a struct
+// of typed fields would stop at the first type mismatch (D-223).
+type NewsIngestPayload struct {
+	Headline    json.RawMessage `json:"headline"`
+	Source      json.RawMessage `json:"source"`
+	SourceURL   json.RawMessage `json:"source_url"`
+	PublishedAt json.RawMessage `json:"published_at"`
+	Category    json.RawMessage `json:"category"`
+	Content     json.RawMessage `json:"content"`
+	Summary     json.RawMessage `json:"summary"`
+	Featured    json.RawMessage `json:"featured"`
+}
+
 type WebhookIngestResponse struct {
-	EventID string `json:"event_id"`
-	Status  string `json:"status"`
+	EventID string              `json:"event_id"`
+	Status  domain.IngestStatus `json:"status"` // v1 Literal["created", "duplicate"] (DW-33)
+}
+
+// AIAnalysisPayload is v1's AIAnalysisPayload (POST /webhooks/ai-analysis),
+// every field raw JSON for the same reason as NewsIngestPayload (D-238).
+type AIAnalysisPayload struct {
+	NewsID          json.RawMessage `json:"news_id"`
+	Summary         json.RawMessage `json:"summary"`
+	AffectedSectors json.RawMessage `json:"affected_sectors"`
+	AffectedStocks  json.RawMessage `json:"affected_stocks"`
+	Sentiment       json.RawMessage `json:"sentiment"`
+	AnalysisAt      json.RawMessage `json:"analysis_at"`
 }
 
 type AIAnalysisResponse struct {
-	Status string `json:"status"`
+	Status domain.AttachStatus `json:"status"`
 }
 
 func aiAnalysisDTO(a *domain.AIAnalysis) *AIAnalysisDTO {

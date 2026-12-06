@@ -80,6 +80,56 @@ func (q *Queries) GetNews(ctx context.Context, id string) (GetNewsRow, error) {
 	return i, err
 }
 
+const insertNews = `-- name: InsertNews :one
+INSERT INTO news_items (
+    id, headline, summary, source, source_url, content, content_hash,
+    category, published_at, featured, created_at
+) VALUES (
+    $1, $2, $3, $4,
+    $5, $6, $7,
+    $8, $9, $10, $11
+)
+ON CONFLICT DO NOTHING
+RETURNING id
+`
+
+type InsertNewsParams struct {
+	ID          string
+	Headline    string
+	Summary     string
+	Source      string
+	SourceUrl   string
+	Content     string
+	ContentHash string
+	Category    string
+	PublishedAt pgtype.Timestamptz
+	Featured    bool
+	CreatedAt   pgtype.Timestamptz
+}
+
+// Ingest step 3. No conflict target: a row lost to a concurrent ingest on the
+// id, source_url or content_hash returns no row instead of an error, so the
+// transaction stays usable for the re-read (D-226). stock_impacts ('[]') and
+// analysis_tracked (false) take their column defaults.
+func (q *Queries) InsertNews(ctx context.Context, arg InsertNewsParams) (string, error) {
+	row := q.db.QueryRow(ctx, insertNews,
+		arg.ID,
+		arg.Headline,
+		arg.Summary,
+		arg.Source,
+		arg.SourceUrl,
+		arg.Content,
+		arg.ContentHash,
+		arg.Category,
+		arg.PublishedAt,
+		arg.Featured,
+		arg.CreatedAt,
+	)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const listNews = `-- name: ListNews :many
 SELECT
     n.id,
@@ -170,6 +220,30 @@ func (q *Queries) ListNews(ctx context.Context, arg ListNewsParams) ([]ListNewsR
 		return nil, err
 	}
 	return items, nil
+}
+
+const newsIDByContentHash = `-- name: NewsIDByContentHash :one
+SELECT id FROM news_items WHERE content_hash = $1
+`
+
+// Ingest dedupe step 2: the normalised content hash (D-049).
+func (q *Queries) NewsIDByContentHash(ctx context.Context, contentHash string) (string, error) {
+	row := q.db.QueryRow(ctx, newsIDByContentHash, contentHash)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const newsIDBySourceURL = `-- name: NewsIDBySourceURL :one
+SELECT id FROM news_items WHERE source_url = $1
+`
+
+// Ingest dedupe step 1 (D-062): the URL is compared exactly, as v1 did.
+func (q *Queries) NewsIDBySourceURL(ctx context.Context, sourceUrl string) (string, error) {
+	row := q.db.QueryRow(ctx, newsIDBySourceURL, sourceUrl)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const upsertSeedNewsItem = `-- name: UpsertSeedNewsItem :exec
