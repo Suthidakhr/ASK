@@ -88,11 +88,11 @@ development_status:
   v2-epic-2-retrospective: optional
 
   # Epic 3: Secured manual backfill webhooks — approved to start (D-113); no owner gate
-  v2-epic-3: backlog
-  v2-3-1-machine-route-protection-bearer-token-per-ip-rate-limit-conditional-registration: backlog
-  v2-3-2-article-ingest-service-and-post-webhooks-news-ingest: backlog
-  v2-3-3-post-webhooks-ai-analysis-manual-analysis-attach: backlog
-  v2-3-4-debugging-guide-epic-3-chapter-webhooks: backlog
+  v2-epic-3: done
+  v2-3-1-machine-route-protection-bearer-token-per-ip-rate-limit-conditional-registration: done
+  v2-3-2-article-ingest-service-and-post-webhooks-news-ingest: done
+  v2-3-3-post-webhooks-ai-analysis-manual-analysis-attach: done
+  v2-3-4-debugging-guide-epic-3-chapter-webhooks: done
   v2-epic-3-retrospective: optional
 
   # Epic 4: Durable job queue, scheduler and operator endpoints — approved to start (D-113); no owner gate
