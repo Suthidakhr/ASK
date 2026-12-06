@@ -13,22 +13,36 @@ import (
 )
 
 const (
-	envPort              = "PORT"
-	envLogLevel          = "LOG_LEVEL"
-	envAllowedOrigins    = "ALLOWED_ORIGINS"
-	envDatabaseURL       = "DATABASE_URL"
-	envDatabaseURLDirect = "DATABASE_URL_DIRECT"
-	envMigrateOnStart    = "MIGRATE_ON_START"
-	envNewsRetentionDays = "NEWS_RETENTION_DAYS"
-	envSeedDemoData      = "SEED_DEMO_DATA"
-	envWebhookAuth       = "WEBHOOK_TOKEN"
-	envInternalAuth      = "INTERNAL_TOKEN"
-	envTrustedProxy      = "TRUSTED_PROXY_HEADER"
+	envPort                = "PORT"
+	envLogLevel            = "LOG_LEVEL"
+	envAllowedOrigins      = "ALLOWED_ORIGINS"
+	envDatabaseURL         = "DATABASE_URL"
+	envDatabaseURLDirect   = "DATABASE_URL_DIRECT"
+	envMigrateOnStart      = "MIGRATE_ON_START"
+	envNewsRetentionDays   = "NEWS_RETENTION_DAYS"
+	envSeedDemoData        = "SEED_DEMO_DATA"
+	envWebhookAuth         = "WEBHOOK_TOKEN"
+	envInternalAuth        = "INTERNAL_TOKEN"
+	envTrustedProxy        = "TRUSTED_PROXY_HEADER"
+	envJobMaxDeferrals     = "JOB_MAX_DEFERRALS"
+	envAnalysisConcurrency = "ANALYSIS_CONCURRENCY"
+	envSchedulerEnabled    = "SCHEDULER_ENABLED"
+	envTickMaxJobs         = "TICK_MAX_JOBS"
+	envTickMaxSeconds      = "TICK_MAX_SECONDS"
 
 	defaultPort          = 8000
 	defaultAllowedOrigin = "http://localhost:3000"
 	defaultRetentionDays = 7
-	minTokenLength       = 32
+	// The 50th deferral of one job kills it (D-106).
+	defaultJobMaxDeferrals = 50
+	// Analysis-lane workers = Claude calls in parallel (D-066, D-300).
+	defaultAnalysisConcurrency = 2
+	minTokenLength             = 32
+
+	// POST /internal/tick limits (D-045). The HTTP caller needs a timeout
+	// >= TICK_MAX_SECONDS + 15 s, the tick's write-deadline margin (D-091).
+	defaultTickMaxJobs    = 20
+	defaultTickMaxSeconds = 240
 
 	redacted = "[REDACTED]"
 )
@@ -55,6 +69,20 @@ type Config struct {
 	// TrustedProxyHeader names the header the host's proxy puts the client IP
 	// in, canonicalised; empty means RemoteAddr is the client (D-094).
 	TrustedProxyHeader string `env:"TRUSTED_PROXY_HEADER"`
+	// JobMaxDeferrals is the deferral count that kills a job: the deferral that
+	// reaches it marks the job dead with outcome deferral_limit (D-106).
+	JobMaxDeferrals int `env:"JOB_MAX_DEFERRALS"`
+	// AnalysisConcurrency is the analysis lane's worker count (1–4); the
+	// default lane always has one worker (D-066).
+	AnalysisConcurrency int `env:"ANALYSIS_CONCURRENCY"`
+	// SchedulerEnabled runs the minute loop; false = manual operation through
+	// /internal/tick only (Story 4.6).
+	SchedulerEnabled bool `env:"SCHEDULER_ENABLED"`
+	// TickMaxJobs and TickMaxSeconds bound one POST /internal/tick: it waits
+	// until both lanes are idle, that many results were written, or that many
+	// seconds passed (D-045, D-352).
+	TickMaxJobs    int `env:"TICK_MAX_JOBS"`
+	TickMaxSeconds int `env:"TICK_MAX_SECONDS"`
 }
 
 func Load() (Config, error) {
@@ -120,18 +148,44 @@ func load(lookup func(string) (string, bool)) (Config, error) {
 		return Config{}, fmt.Errorf("config: %s: %w", envTrustedProxy, err)
 	}
 
+	jobMaxDeferrals, err := parseJobMaxDeferrals(get(envJobMaxDeferrals))
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %s: %w", envJobMaxDeferrals, err)
+	}
+	analysisConcurrency, err := parseAnalysisConcurrency(get(envAnalysisConcurrency))
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %s: %w", envAnalysisConcurrency, err)
+	}
+	schedulerEnabled, err := parseBool(get(envSchedulerEnabled), true)
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %s: %w", envSchedulerEnabled, err)
+	}
+	tickMaxJobs, err := parseTickMaxJobs(get(envTickMaxJobs))
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %s: %w", envTickMaxJobs, err)
+	}
+	tickMaxSeconds, err := parseTickMaxSeconds(get(envTickMaxSeconds))
+	if err != nil {
+		return Config{}, fmt.Errorf("config: %s: %w", envTickMaxSeconds, err)
+	}
+
 	return Config{
-		Port:               port,
-		LogLevel:           level,
-		AllowedOrigins:     origins,
-		DatabaseURL:        databaseURL,
-		DatabaseURLDirect:  databaseURLDirect,
-		MigrateOnStart:     migrateOnStart,
-		NewsRetentionDays:  retentionDays,
-		SeedDemoData:       seedDemoData,
-		WebhookToken:       webhookToken,
-		InternalToken:      internalToken,
-		TrustedProxyHeader: trustedProxy,
+		Port:                port,
+		LogLevel:            level,
+		AllowedOrigins:      origins,
+		DatabaseURL:         databaseURL,
+		DatabaseURLDirect:   databaseURLDirect,
+		MigrateOnStart:      migrateOnStart,
+		NewsRetentionDays:   retentionDays,
+		SeedDemoData:        seedDemoData,
+		WebhookToken:        webhookToken,
+		InternalToken:       internalToken,
+		TrustedProxyHeader:  trustedProxy,
+		JobMaxDeferrals:     jobMaxDeferrals,
+		AnalysisConcurrency: analysisConcurrency,
+		SchedulerEnabled:    schedulerEnabled,
+		TickMaxJobs:         tickMaxJobs,
+		TickMaxSeconds:      tickMaxSeconds,
 	}, nil
 }
 
@@ -222,6 +276,50 @@ func parseRetentionDays(raw string) (int, error) {
 	return days, nil
 }
 
+func parseJobMaxDeferrals(raw string) (int, error) {
+	if raw == "" {
+		return defaultJobMaxDeferrals, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 1000 {
+		return 0, fmt.Errorf("must be an integer from 1 to 1000, got %q", raw)
+	}
+	return n, nil
+}
+
+func parseTickMaxJobs(raw string) (int, error) {
+	if raw == "" {
+		return defaultTickMaxJobs, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 1000 {
+		return 0, fmt.Errorf("must be an integer from 1 to 1000, got %q", raw)
+	}
+	return n, nil
+}
+
+func parseTickMaxSeconds(raw string) (int, error) {
+	if raw == "" {
+		return defaultTickMaxSeconds, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 600 {
+		return 0, fmt.Errorf("must be an integer from 1 to 600, got %q", raw)
+	}
+	return n, nil
+}
+
+func parseAnalysisConcurrency(raw string) (int, error) {
+	if raw == "" {
+		return defaultAnalysisConcurrency, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 4 {
+		return 0, fmt.Errorf("must be an integer from 1 to 4, got %q", raw)
+	}
+	return n, nil
+}
+
 func parseLogLevel(raw string) (slog.Level, error) {
 	switch strings.ToLower(raw) {
 	case "", "info":
@@ -296,6 +394,11 @@ func (c Config) fields() []field {
 		{envWebhookAuth, c.WebhookToken},
 		{envInternalAuth, c.InternalToken},
 		{envTrustedProxy, c.TrustedProxyHeader},
+		{envJobMaxDeferrals, strconv.Itoa(c.JobMaxDeferrals)},
+		{envAnalysisConcurrency, strconv.Itoa(c.AnalysisConcurrency)},
+		{envSchedulerEnabled, strconv.FormatBool(c.SchedulerEnabled)},
+		{envTickMaxJobs, strconv.Itoa(c.TickMaxJobs)},
+		{envTickMaxSeconds, strconv.Itoa(c.TickMaxSeconds)},
 	}
 }
 

@@ -155,17 +155,18 @@ func TestEmbeddedMigrationsUpDownUp(t *testing.T) {
 	defer func() { _ = m.Close() }()
 
 	applied, version, err := m.Up(ctx)
-	if err != nil || applied != 6 || version != 6 {
-		t.Fatalf("Up() = %d, %d, %v; want 6, 6, nil", applied, version, err)
+	if err != nil || applied != 7 || version != 7 {
+		t.Fatalf("Up() = %d, %d, %v; want 7, 7, nil", applied, version, err)
 	}
 	applied, version, err = m.Up(ctx)
-	if err != nil || applied != 0 || version != 6 {
-		t.Fatalf("second Up() = %d, %d, %v; want 0, 6, nil", applied, version, err)
+	if err != nil || applied != 0 || version != 7 {
+		t.Fatalf("second Up() = %d, %d, %v; want 0, 7, nil", applied, version, err)
 	}
 	states, _, err := m.Status(ctx)
-	if err != nil || len(states) != 6 || states[0].Name != "00001_create_news_items.sql" || states[1].Name != "00002_create_ai_analyses.sql" ||
+	if err != nil || len(states) != 7 || states[0].Name != "00001_create_news_items.sql" || states[1].Name != "00002_create_ai_analyses.sql" ||
 		states[2].Name != "00003_create_daily_briefs.sql" || states[3].Name != "00004_create_themes.sql" ||
-		states[4].Name != "00005_create_market_tables.sql" || states[5].Name != "00006_add_news_items_stock_impacts_check.sql" {
+		states[4].Name != "00005_create_market_tables.sql" || states[5].Name != "00006_add_news_items_stock_impacts_check.sql" ||
+		states[6].Name != "00007_create_jobs_and_schedule_runs.sql" {
 		t.Fatalf("Status() = %+v, %v", states, err)
 	}
 
@@ -174,7 +175,7 @@ func TestEmbeddedMigrationsUpDownUp(t *testing.T) {
 	}
 	s := openTestStore(t)
 	var tables int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('news_items', 'ai_analyses', 'daily_briefs', 'themes', 'theme_articles', 'market_snapshot', 'sector_performance')`).Scan(&tables); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('news_items', 'ai_analyses', 'daily_briefs', 'themes', 'theme_articles', 'market_snapshot', 'sector_performance', 'jobs', 'schedule_runs')`).Scan(&tables); err != nil {
 		t.Fatal(err)
 	}
 	if tables != 0 {
@@ -182,7 +183,7 @@ func TestEmbeddedMigrationsUpDownUp(t *testing.T) {
 	}
 
 	applied, version, err = m.Up(ctx)
-	if err != nil || applied != 6 || version != 6 {
-		t.Fatalf("Up() after down = %d, %d, %v; want 6, 6, nil", applied, version, err)
+	if err != nil || applied != 7 || version != 7 {
+		t.Fatalf("Up() after down = %d, %d, %v; want 7, 7, nil", applied, version, err)
 	}
 }

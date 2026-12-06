@@ -98,3 +98,44 @@ type IngestResult struct {
 	Status    IngestStatus
 	MatchedBy string
 }
+
+// PurgeCounts is the number of rows one housekeeping purge deleted per table
+// (D-335). Rows removed by ON DELETE CASCADE (ai_analyses, theme_articles) are
+// not counted.
+type PurgeCounts struct {
+	Themes int64
+	News   int64
+	Jobs   int64
+}
+
+// ScheduleRef names a registered schedule and the job kind it enqueues.
+type ScheduleRef struct{ Name, Kind string }
+
+// TickResult is POST /internal/tick's body (D-098).
+type TickResult struct {
+	Enqueued, Processed, Remaining int
+	StoppedBy                      string // "idle" | "max_jobs" | "max_seconds"
+}
+
+type LaneCounts struct{ Queued, Running, Dead, Deferred int64 }
+
+// QueueStats is one QueueStats query (D-358). OldestDueRunAt is nil when no
+// queued job is due.
+type QueueStats struct {
+	Analysis, Default                  LaneCounts
+	DeferredBudget, DeferredOverloaded int64
+	OldestDueRunAt                     *time.Time
+}
+
+type ScheduleStatus struct {
+	Name                    string
+	LastSlot, LastSuccessAt *time.Time
+}
+
+// Stats is GET /internal/stats before formatting (D-098, D-358).
+type Stats struct {
+	GeneratedAt            time.Time
+	Queue                  QueueStats
+	OldestQueuedAgeSeconds *int64
+	Schedules              []ScheduleStatus // registration order
+}

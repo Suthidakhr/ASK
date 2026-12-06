@@ -12,6 +12,9 @@ var (
 	ErrNotFound = errors.New("not found")
 	ErrArchived = errors.New("archived")
 	ErrConflict = errors.New("conflict")
+	// ErrShuttingDown is returned by the scheduler and the lanes once shutdown
+	// began; httpapi answers 503 (Story 4.6, D-356).
+	ErrShuttingDown = errors.New("shutting down")
 )
 
 // FieldError names one invalid input field by its contract (JSON) name. httpapi

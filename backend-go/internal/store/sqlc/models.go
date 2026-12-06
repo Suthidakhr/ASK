@@ -35,6 +35,28 @@ type DailyBrief struct {
 	PromptVersion    pgtype.Text
 }
 
+type Job struct {
+	ID             int64
+	Kind           string
+	Lane           string
+	Payload        []byte
+	IdempotencyKey string
+	Status         string
+	Attempts       int32
+	MaxAttempts    int32
+	Deferrals      int32
+	RunAt          pgtype.Timestamptz
+	SortAt         pgtype.Timestamptz
+	LockedAt       pgtype.Timestamptz
+	LockedBy       pgtype.Text
+	LastError      pgtype.Text
+	Outcome        pgtype.Text
+	RequestID      pgtype.Text
+	CreatedAt      pgtype.Timestamptz
+	UpdatedAt      pgtype.Timestamptz
+	FinishedAt     pgtype.Timestamptz
+}
+
 type MarketSnapshot struct {
 	ID         int16
 	Payload    []byte
@@ -55,6 +77,12 @@ type NewsItem struct {
 	StockImpacts    []byte
 	CreatedAt       pgtype.Timestamptz
 	AnalysisTracked bool
+}
+
+type ScheduleRun struct {
+	ScheduleName   string
+	LastSlot       pgtype.Timestamptz
+	LastEnqueuedAt pgtype.Timestamptz
 }
 
 type SectorPerformance struct {

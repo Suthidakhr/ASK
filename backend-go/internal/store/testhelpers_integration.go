@@ -12,6 +12,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/Suthidakhr/ASK/backend-go/internal/domain"
@@ -113,4 +114,72 @@ func nullTimestamptz(t *time.Time) pgtype.Timestamptz {
 		return pgtype.Timestamptz{}
 	}
 	return timestamptz(*t)
+}
+
+// appTables is every table the migrations create, plus goose's version table.
+// Add each new table here (one list for every package's reset, D-263): a table
+// left behind makes the next run fail with "relation … already exists".
+const appTables = `schedule_runs, jobs, sector_performance, market_snapshot, theme_articles, themes, daily_briefs, ai_analyses, news_items, goose_db_version`
+
+// DropAppTablesForTest drops the application tables and goose's version table
+// on its own connection, so the next Up starts from an empty database (D-099).
+func DropAppTablesForTest(ctx context.Context, url string) error {
+	conn, err := pgx.Connect(ctx, url)
+	if err != nil {
+		return fmt.Errorf("store: drop app tables: %w", err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if _, err := conn.Exec(ctx, `DROP TABLE IF EXISTS `+appTables+` CASCADE`); err != nil {
+		return fmt.Errorf("store: drop app tables: %w", err)
+	}
+	return nil
+}
+
+// MarkJobRunningForTest stands in for the Story 4.2 claim: it moves a queued
+// job to running so Finish can be tested (test setup SQL, D-160).
+func (s *Store) MarkJobRunningForTest(ctx context.Context, id int64) error {
+	tag, err := s.pool.Exec(ctx, `UPDATE jobs SET status = 'running', locked_at = now(), locked_by = 'test' WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("store: mark job %d running: %w", id, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("store: mark job %d running: %w", id, domain.ErrNotFound)
+	}
+	return nil
+}
+
+// LockJobForTest holds a row lock on job id (SELECT … FOR UPDATE in an open
+// transaction), as a concurrent claim would, until unlock is called. It holds
+// one pool connection until then.
+func (s *Store) LockJobForTest(ctx context.Context, id int64) (unlock func(), err error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("store: lock job %d: %w", id, err)
+	}
+	// The rollback must run even if ctx is cancelled by then (same rule as WithTx).
+	rbCtx := context.WithoutCancel(ctx)
+	var got int64
+	if err := tx.QueryRow(ctx, `SELECT id FROM jobs WHERE id = $1 FOR UPDATE`, id).Scan(&got); err != nil {
+		_ = tx.Rollback(rbCtx)
+		return nil, fmt.Errorf("store: lock job %d: %w", id, err)
+	}
+	return func() { _ = tx.Rollback(rbCtx) }, nil
+}
+
+// CountJobsForTest returns the number of jobs rows (test assertions).
+func (s *Store) CountJobsForTest(ctx context.Context) (int, error) {
+	var n int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM jobs`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: count jobs: %w", err)
+	}
+	return n, nil
+}
+
+// DeleteScheduleRunsForTest empties schedule_runs (a lost row, as after a
+// manual cleanup), so the job key alone must stop a duplicate slot.
+func (s *Store) DeleteScheduleRunsForTest(ctx context.Context) error {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM schedule_runs`); err != nil {
+		return fmt.Errorf("store: delete schedule runs: %w", err)
+	}
+	return nil
 }

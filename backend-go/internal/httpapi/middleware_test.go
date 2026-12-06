@@ -69,8 +69,10 @@ func TestRequestIDValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var handlerID any
+			var ctxID string
 			h, buf := newChain(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				logx.From(r.Context()).Info("inside handler")
+				ctxID = logx.RequestID(r.Context())
 				writeJSON(w, r, http.StatusOK, healthResponse{Status: "healthy"})
 			}))
 			req := httptest.NewRequest(http.MethodGet, "/health", nil)
@@ -87,6 +89,10 @@ func TestRequestIDValidation(t *testing.T) {
 				}
 			} else if _, err := uuid.Parse(got); err != nil {
 				t.Errorf("X-Request-ID = %q, want a generated UUID: %v", got, err)
+			}
+
+			if ctxID != got {
+				t.Errorf("logx.RequestID(handler ctx) = %q, want the echoed %q", ctxID, got)
 			}
 
 			entries := logLines(t, buf)

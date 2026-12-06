@@ -34,6 +34,10 @@ const (
 	KeyPort     = "port"
 	KeyLogLevel = "log_level"
 	KeyAddr     = "addr"
+	// Boot-only: worker count of a lane, `lane started` (D-303).
+	KeyWorkers = "workers"
+	// Boot-only: number of registered schedules, `scheduler started|disabled` (D-325).
+	KeySchedules = "schedules"
 	// Migration-only keys (D-156): `migrate up|status` and the boot migration line.
 	KeyMigration = "migration"
 	KeyState     = "state"
@@ -42,6 +46,19 @@ const (
 	KeyDBVersion = "db_version"
 	// Machine-route lines only (D-218): the rate-limit key of a refused request.
 	KeyClientIP = "client_ip"
+	// Lane-timer DEBUG line only (D-282): the instant the lane timer is armed for.
+	KeyNextRunAt = "next_run_at"
+	// Scheduler lines only (D-325): the slot handled, the slot loaded from
+	// schedule_runs and the next slot at boot, and whether missed slots were
+	// skipped (catch-up).
+	KeySlot     = "slot"
+	KeyLastSlot = "last_slot"
+	KeyNextSlot = "next_slot"
+	KeyCatchUp  = "catch_up"
+	// Housekeeping line only (D-339): rows deleted per table by one purge.
+	KeyPurgedThemes = "purged_themes"
+	KeyPurgedNews   = "purged_news"
+	KeyPurgedJobs   = "purged_jobs"
 )
 
 type ctxKey struct{}
@@ -75,4 +92,18 @@ func From(ctx context.Context) *slog.Logger {
 		return logger
 	}
 	return slog.Default()
+}
+
+type requestIDKey struct{}
+
+// WithRequestID stores the request id as a value, next to the logger
+// attribute, so code that writes it somewhere (jobs.request_id) can read it back.
+func WithRequestID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, requestIDKey{}, id)
+}
+
+// RequestID returns the id stored by WithRequestID, or "" when there is none.
+func RequestID(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey{}).(string)
+	return id
 }

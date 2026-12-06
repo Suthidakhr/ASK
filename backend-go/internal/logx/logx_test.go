@@ -121,3 +121,13 @@ func TestStandardKeys(t *testing.T) {
 		t.Errorf("standard keys mismatch (-want +got):\n%s", diff)
 	}
 }
+
+func TestRequestID(t *testing.T) {
+	t.Parallel()
+	if got := RequestID(context.Background()); got != "" {
+		t.Errorf("RequestID(empty ctx) = %q, want \"\"", got)
+	}
+	if got := RequestID(WithRequestID(context.Background(), "req-1")); got != "req-1" {
+		t.Errorf("RequestID() = %q, want req-1", got)
+	}
+}

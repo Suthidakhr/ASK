@@ -98,6 +98,24 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{name: "internal token equal to the webhook token", env: withDB(map[string]string{"WEBHOOK_TOKEN": testWebhookToken, "INTERNAL_TOKEN": testWebhookToken}), wantVar: "INTERNAL_TOKEN"},
 		{name: "proxy header with a space", env: withDB(map[string]string{"TRUSTED_PROXY_HEADER": "Fly Client IP"}), wantVar: "TRUSTED_PROXY_HEADER"},
 		{name: "proxy header with a colon", env: withDB(map[string]string{"TRUSTED_PROXY_HEADER": "X-Forwarded-For:"}), wantVar: "TRUSTED_PROXY_HEADER"},
+		{name: "job max deferrals zero", env: withDB(map[string]string{"JOB_MAX_DEFERRALS": "0"}), wantVar: "JOB_MAX_DEFERRALS"},
+		{name: "job max deferrals too large", env: withDB(map[string]string{"JOB_MAX_DEFERRALS": "1001"}), wantVar: "JOB_MAX_DEFERRALS"},
+		{name: "job max deferrals not a number", env: withDB(map[string]string{"JOB_MAX_DEFERRALS": "abc"}), wantVar: "JOB_MAX_DEFERRALS"},
+		{name: "analysis concurrency zero", env: withDB(map[string]string{"ANALYSIS_CONCURRENCY": "0"}), wantVar: "ANALYSIS_CONCURRENCY"},
+		{name: "analysis concurrency too large", env: withDB(map[string]string{"ANALYSIS_CONCURRENCY": "5"}), wantVar: "ANALYSIS_CONCURRENCY"},
+		{name: "analysis concurrency negative", env: withDB(map[string]string{"ANALYSIS_CONCURRENCY": "-1"}), wantVar: "ANALYSIS_CONCURRENCY"},
+		{name: "analysis concurrency not a number", env: withDB(map[string]string{"ANALYSIS_CONCURRENCY": "abc"}), wantVar: "ANALYSIS_CONCURRENCY"},
+		{name: "analysis concurrency fractional", env: withDB(map[string]string{"ANALYSIS_CONCURRENCY": "2.5"}), wantVar: "ANALYSIS_CONCURRENCY"},
+		{name: "scheduler enabled not a bool", env: withDB(map[string]string{"SCHEDULER_ENABLED": "yes"}), wantVar: "SCHEDULER_ENABLED"},
+		{name: "scheduler enabled numeric", env: withDB(map[string]string{"SCHEDULER_ENABLED": "1"}), wantVar: "SCHEDULER_ENABLED"},
+		{name: "tick max jobs zero", env: withDB(map[string]string{"TICK_MAX_JOBS": "0"}), wantVar: "TICK_MAX_JOBS"},
+		{name: "tick max jobs negative", env: withDB(map[string]string{"TICK_MAX_JOBS": "-1"}), wantVar: "TICK_MAX_JOBS"},
+		{name: "tick max jobs too large", env: withDB(map[string]string{"TICK_MAX_JOBS": "1001"}), wantVar: "TICK_MAX_JOBS"},
+		{name: "tick max jobs not a number", env: withDB(map[string]string{"TICK_MAX_JOBS": "abc"}), wantVar: "TICK_MAX_JOBS"},
+		{name: "tick max seconds zero", env: withDB(map[string]string{"TICK_MAX_SECONDS": "0"}), wantVar: "TICK_MAX_SECONDS"},
+		{name: "tick max seconds negative", env: withDB(map[string]string{"TICK_MAX_SECONDS": "-1"}), wantVar: "TICK_MAX_SECONDS"},
+		{name: "tick max seconds too large", env: withDB(map[string]string{"TICK_MAX_SECONDS": "601"}), wantVar: "TICK_MAX_SECONDS"},
+		{name: "tick max seconds not a number", env: withDB(map[string]string{"TICK_MAX_SECONDS": "abc"}), wantVar: "TICK_MAX_SECONDS"},
 		{name: "proxy header not ASCII", env: withDB(map[string]string{"TRUSTED_PROXY_HEADER": "X-Clïent-IP"}), wantVar: "TRUSTED_PROXY_HEADER"},
 	}
 	for _, tc := range tests {
@@ -134,13 +152,18 @@ func TestRequiredErrorNamesTheVariableOnly(t *testing.T) {
 func TestLoadDefaultsAndOverrides(t *testing.T) {
 	t.Parallel()
 	defaults := Config{
-		Port:              8000,
-		LogLevel:          slog.LevelInfo,
-		AllowedOrigins:    []string{"http://localhost:3000"},
-		DatabaseURL:       testDatabaseURL,
-		DatabaseURLDirect: testDatabaseURLDirect,
-		MigrateOnStart:    true,
-		NewsRetentionDays: 7,
+		Port:                8000,
+		LogLevel:            slog.LevelInfo,
+		AllowedOrigins:      []string{"http://localhost:3000"},
+		DatabaseURL:         testDatabaseURL,
+		DatabaseURLDirect:   testDatabaseURLDirect,
+		MigrateOnStart:      true,
+		NewsRetentionDays:   7,
+		JobMaxDeferrals:     50,
+		AnalysisConcurrency: 2,
+		SchedulerEnabled:    true,
+		TickMaxJobs:         20,
+		TickMaxSeconds:      240,
 	}
 	tests := []struct {
 		name string
@@ -166,29 +189,34 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 				"ALLOWED_ORIGINS": " https://a.example , ,https://b.example ",
 			},
 			want: Config{
-				Port:              9000,
-				LogLevel:          slog.LevelDebug,
-				AllowedOrigins:    []string{"https://a.example", "https://b.example"},
-				DatabaseURL:       testDatabaseURL,
-				DatabaseURLDirect: testDatabaseURLDirect,
-				MigrateOnStart:    true,
-				NewsRetentionDays: 7,
+				Port:                9000,
+				LogLevel:            slog.LevelDebug,
+				AllowedOrigins:      []string{"https://a.example", "https://b.example"},
+				DatabaseURL:         testDatabaseURL,
+				DatabaseURLDirect:   testDatabaseURLDirect,
+				MigrateOnStart:      true,
+				NewsRetentionDays:   7,
+				JobMaxDeferrals:     50,
+				AnalysisConcurrency: 2,
+				SchedulerEnabled:    true,
+				TickMaxJobs:         20,
+				TickMaxSeconds:      240,
 			},
 		},
 		{
 			name: "retention days and demo seed",
 			env:  map[string]string{"NEWS_RETENTION_DAYS": " 30 ", "SEED_DEMO_DATA": "TRUE"},
-			want: Config{Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 30, SeedDemoData: true},
+			want: Config{SchedulerEnabled: true, Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 30, JobMaxDeferrals: 50, SeedDemoData: true, AnalysisConcurrency: 2, TickMaxJobs: 20, TickMaxSeconds: 240},
 		},
 		{
 			name: "demo seed false",
 			env:  map[string]string{"NEWS_RETENTION_DAYS": "1", "SEED_DEMO_DATA": "false"},
-			want: Config{Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 1},
+			want: Config{SchedulerEnabled: true, Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 1, JobMaxDeferrals: 50, AnalysisConcurrency: 2, TickMaxJobs: 20, TickMaxSeconds: 240},
 		},
 		{
 			name: "migrate on start false, any case",
 			env:  map[string]string{"MIGRATE_ON_START": "FALSE"},
-			want: Config{Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: false, NewsRetentionDays: 7},
+			want: Config{SchedulerEnabled: true, Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: false, NewsRetentionDays: 7, JobMaxDeferrals: 50, AnalysisConcurrency: 2, TickMaxJobs: 20, TickMaxSeconds: 240},
 		},
 		{
 			name: "migrate on start true, surrounding spaces",
@@ -203,12 +231,12 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 		{
 			name: "origins with port, IP and upper-case host are kept as given",
 			env:  map[string]string{"ALLOWED_ORIGINS": "http://127.0.0.1:8080,https://A.example.com"},
-			want: Config{Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: []string{"http://127.0.0.1:8080", "https://A.example.com"}, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7},
+			want: Config{SchedulerEnabled: true, Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: []string{"http://127.0.0.1:8080", "https://A.example.com"}, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7, JobMaxDeferrals: 50, AnalysisConcurrency: 2, TickMaxJobs: 20, TickMaxSeconds: 240},
 		},
 		{
 			name: "warn level and max port",
 			env:  map[string]string{"PORT": "65535", "LOG_LEVEL": "warn"},
-			want: Config{Port: 65535, LogLevel: slog.LevelWarn, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7},
+			want: Config{SchedulerEnabled: true, Port: 65535, LogLevel: slog.LevelWarn, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7, JobMaxDeferrals: 50, AnalysisConcurrency: 2, TickMaxJobs: 20, TickMaxSeconds: 240},
 		},
 		{
 			name: "tokens and proxy header",
@@ -217,7 +245,7 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 				"INTERNAL_TOKEN":       testInternalToken,
 				"TRUSTED_PROXY_HEADER": "fly-client-ip",
 			},
-			want: Config{Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7, WebhookToken: testWebhookToken, InternalToken: testInternalToken, TrustedProxyHeader: "Fly-Client-Ip"},
+			want: Config{SchedulerEnabled: true, Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7, JobMaxDeferrals: 50, AnalysisConcurrency: 2, WebhookToken: testWebhookToken, InternalToken: testInternalToken, TrustedProxyHeader: "Fly-Client-Ip", TickMaxJobs: 20, TickMaxSeconds: 240},
 		},
 		{
 			name: "blank tokens and header mean unset",
@@ -227,12 +255,47 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 		{
 			name: "X-Forwarded-For canonicalised, 32-character token",
 			env:  map[string]string{"TRUSTED_PROXY_HEADER": "x-forwarded-for", "WEBHOOK_TOKEN": testWebhookToken[:32]},
-			want: Config{Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7, WebhookToken: testWebhookToken[:32], TrustedProxyHeader: "X-Forwarded-For"},
+			want: Config{SchedulerEnabled: true, Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7, JobMaxDeferrals: 50, AnalysisConcurrency: 2, WebhookToken: testWebhookToken[:32], TrustedProxyHeader: "X-Forwarded-For", TickMaxJobs: 20, TickMaxSeconds: 240},
+		},
+		{
+			name: "job max deferrals lower bound, trimmed",
+			env:  map[string]string{"JOB_MAX_DEFERRALS": " 1 "},
+			want: Config{SchedulerEnabled: true, Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7, JobMaxDeferrals: 1, AnalysisConcurrency: 2, TickMaxJobs: 20, TickMaxSeconds: 240},
+		},
+		{
+			name: "job max deferrals upper bound",
+			env:  map[string]string{"JOB_MAX_DEFERRALS": "1000"},
+			want: Config{SchedulerEnabled: true, Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7, JobMaxDeferrals: 1000, AnalysisConcurrency: 2, TickMaxJobs: 20, TickMaxSeconds: 240},
+		},
+		{
+			name: "analysis concurrency lower bound",
+			env:  map[string]string{"ANALYSIS_CONCURRENCY": "1"},
+			want: Config{SchedulerEnabled: true, Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7, JobMaxDeferrals: 50, AnalysisConcurrency: 1, TickMaxJobs: 20, TickMaxSeconds: 240},
+		},
+		{
+			name: "analysis concurrency upper bound",
+			env:  map[string]string{"ANALYSIS_CONCURRENCY": "4"},
+			want: Config{SchedulerEnabled: true, Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7, JobMaxDeferrals: 50, AnalysisConcurrency: 4, TickMaxJobs: 20, TickMaxSeconds: 240},
+		},
+		{
+			name: "scheduler disabled",
+			env:  map[string]string{"SCHEDULER_ENABLED": "false"},
+			want: Config{Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7, JobMaxDeferrals: 50, AnalysisConcurrency: 2, SchedulerEnabled: false, TickMaxJobs: 20, TickMaxSeconds: 240},
+		},
+		{
+			name: "scheduler disabled, any case",
+			env:  map[string]string{"SCHEDULER_ENABLED": "FALSE"},
+			want: Config{Port: 8000, LogLevel: slog.LevelInfo, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7, JobMaxDeferrals: 50, AnalysisConcurrency: 2, SchedulerEnabled: false, TickMaxJobs: 20, TickMaxSeconds: 240},
+		},
+		{
+			name: "scheduler enabled explicitly",
+			env:  map[string]string{"SCHEDULER_ENABLED": "true"},
+			want: defaults,
 		},
 		{
 			name: "error level",
 			env:  map[string]string{"LOG_LEVEL": "Error"},
-			want: Config{Port: 8000, LogLevel: slog.LevelError, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7},
+			want: Config{SchedulerEnabled: true, Port: 8000, LogLevel: slog.LevelError, AllowedOrigins: defaults.AllowedOrigins, DatabaseURL: testDatabaseURL, DatabaseURLDirect: testDatabaseURLDirect, MigrateOnStart: true, NewsRetentionDays: 7, JobMaxDeferrals: 50, AnalysisConcurrency: 2, TickMaxJobs: 20, TickMaxSeconds: 240},
 		},
 	}
 	for _, tc := range tests {
@@ -330,20 +393,25 @@ func TestRenderRedactsSecrets(t *testing.T) {
 func TestStringAndLogValue(t *testing.T) {
 	t.Parallel()
 	cfg := Config{
-		Port:               8000,
-		LogLevel:           slog.LevelInfo,
-		AllowedOrigins:     []string{"http://localhost:3000", "https://ask.example"},
-		DatabaseURL:        testDatabaseURL,
-		DatabaseURLDirect:  testDatabaseURLDirect,
-		MigrateOnStart:     true,
-		NewsRetentionDays:  7,
-		SeedDemoData:       true,
-		WebhookToken:       testWebhookToken,
-		InternalToken:      testInternalToken,
-		TrustedProxyHeader: "Fly-Client-Ip",
+		Port:                8000,
+		LogLevel:            slog.LevelInfo,
+		AllowedOrigins:      []string{"http://localhost:3000", "https://ask.example"},
+		DatabaseURL:         testDatabaseURL,
+		DatabaseURLDirect:   testDatabaseURLDirect,
+		MigrateOnStart:      true,
+		NewsRetentionDays:   7,
+		SeedDemoData:        true,
+		WebhookToken:        testWebhookToken,
+		InternalToken:       testInternalToken,
+		TrustedProxyHeader:  "Fly-Client-Ip",
+		JobMaxDeferrals:     50,
+		AnalysisConcurrency: 3,
+		SchedulerEnabled:    true,
+		TickMaxJobs:         20,
+		TickMaxSeconds:      240,
 	}
 
-	wantString := "PORT=8000 LOG_LEVEL=info ALLOWED_ORIGINS=http://localhost:3000,https://ask.example DATABASE_URL=[REDACTED] DATABASE_URL_DIRECT=[REDACTED] MIGRATE_ON_START=true NEWS_RETENTION_DAYS=7 SEED_DEMO_DATA=true WEBHOOK_TOKEN=[REDACTED] INTERNAL_TOKEN=[REDACTED] TRUSTED_PROXY_HEADER=Fly-Client-Ip"
+	wantString := "PORT=8000 LOG_LEVEL=info ALLOWED_ORIGINS=http://localhost:3000,https://ask.example DATABASE_URL=[REDACTED] DATABASE_URL_DIRECT=[REDACTED] MIGRATE_ON_START=true NEWS_RETENTION_DAYS=7 SEED_DEMO_DATA=true WEBHOOK_TOKEN=[REDACTED] INTERNAL_TOKEN=[REDACTED] TRUSTED_PROXY_HEADER=Fly-Client-Ip JOB_MAX_DEFERRALS=50 ANALYSIS_CONCURRENCY=3 SCHEDULER_ENABLED=true TICK_MAX_JOBS=20 TICK_MAX_SECONDS=240"
 	if got := cfg.String(); got != wantString {
 		t.Errorf("String() = %q, want %q", got, wantString)
 	}
@@ -358,8 +426,67 @@ func TestStringAndLogValue(t *testing.T) {
 		},
 	}))
 	logger.Info("cfg", "config", cfg)
-	wantJSON := `{"level":"INFO","msg":"cfg","config":{"PORT":"8000","LOG_LEVEL":"info","ALLOWED_ORIGINS":"http://localhost:3000,https://ask.example","DATABASE_URL":"[REDACTED]","DATABASE_URL_DIRECT":"[REDACTED]","MIGRATE_ON_START":"true","NEWS_RETENTION_DAYS":"7","SEED_DEMO_DATA":"true","WEBHOOK_TOKEN":"[REDACTED]","INTERNAL_TOKEN":"[REDACTED]","TRUSTED_PROXY_HEADER":"Fly-Client-Ip"}}` + "\n"
+	wantJSON := `{"level":"INFO","msg":"cfg","config":{"PORT":"8000","LOG_LEVEL":"info","ALLOWED_ORIGINS":"http://localhost:3000,https://ask.example","DATABASE_URL":"[REDACTED]","DATABASE_URL_DIRECT":"[REDACTED]","MIGRATE_ON_START":"true","NEWS_RETENTION_DAYS":"7","SEED_DEMO_DATA":"true","WEBHOOK_TOKEN":"[REDACTED]","INTERNAL_TOKEN":"[REDACTED]","TRUSTED_PROXY_HEADER":"Fly-Client-Ip","JOB_MAX_DEFERRALS":"50","ANALYSIS_CONCURRENCY":"3","SCHEDULER_ENABLED":"true","TICK_MAX_JOBS":"20","TICK_MAX_SECONDS":"240"}}` + "\n"
 	if got := buf.String(); got != wantJSON {
 		t.Errorf("LogValue JSON = %s, want %s", got, wantJSON)
+	}
+}
+
+func TestSchedulerEnabledErrorQuotesRawValue(t *testing.T) {
+	t.Parallel()
+	_, err := load(lookupFrom(withDB(map[string]string{"SCHEDULER_ENABLED": "yes"})))
+	want := `config: SCHEDULER_ENABLED: must be true or false, got "yes"`
+	if err == nil || err.Error() != want {
+		t.Errorf("load() error = %v, want %q", err, want)
+	}
+}
+
+func TestAnalysisConcurrencyErrorQuotesRawValue(t *testing.T) {
+	t.Parallel()
+	_, err := load(lookupFrom(withDB(map[string]string{"ANALYSIS_CONCURRENCY": "2.5"})))
+	want := `config: ANALYSIS_CONCURRENCY: must be an integer from 1 to 4, got "2.5"`
+	if err == nil || err.Error() != want {
+		t.Errorf("load() error = %v, want %q", err, want)
+	}
+}
+
+func TestTickLimitsBounds(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, env, raw string
+		wantJobs       int
+		wantSeconds    int
+		wantErr        string
+	}{
+		{name: "jobs lower bound", env: "TICK_MAX_JOBS", raw: "1", wantJobs: 1, wantSeconds: 240},
+		{name: "jobs upper bound", env: "TICK_MAX_JOBS", raw: "1000", wantJobs: 1000, wantSeconds: 240},
+		{name: "jobs zero", env: "TICK_MAX_JOBS", raw: "0", wantErr: `config: TICK_MAX_JOBS: must be an integer from 1 to 1000, got "0"`},
+		{name: "jobs above", env: "TICK_MAX_JOBS", raw: "1001", wantErr: `config: TICK_MAX_JOBS: must be an integer from 1 to 1000, got "1001"`},
+		{name: "jobs negative", env: "TICK_MAX_JOBS", raw: "-1", wantErr: `config: TICK_MAX_JOBS: must be an integer from 1 to 1000, got "-1"`},
+		{name: "jobs garbage", env: "TICK_MAX_JOBS", raw: "abc", wantErr: `config: TICK_MAX_JOBS: must be an integer from 1 to 1000, got "abc"`},
+		{name: "seconds lower bound", env: "TICK_MAX_SECONDS", raw: "1", wantJobs: 20, wantSeconds: 1},
+		{name: "seconds upper bound", env: "TICK_MAX_SECONDS", raw: "600", wantJobs: 20, wantSeconds: 600},
+		{name: "seconds zero", env: "TICK_MAX_SECONDS", raw: "0", wantErr: `config: TICK_MAX_SECONDS: must be an integer from 1 to 600, got "0"`},
+		{name: "seconds above", env: "TICK_MAX_SECONDS", raw: "601", wantErr: `config: TICK_MAX_SECONDS: must be an integer from 1 to 600, got "601"`},
+		{name: "seconds negative", env: "TICK_MAX_SECONDS", raw: "-1", wantErr: `config: TICK_MAX_SECONDS: must be an integer from 1 to 600, got "-1"`},
+		{name: "seconds garbage", env: "TICK_MAX_SECONDS", raw: "abc", wantErr: `config: TICK_MAX_SECONDS: must be an integer from 1 to 600, got "abc"`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := load(lookupFrom(withDB(map[string]string{tc.env: tc.raw})))
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("load() error = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("load() error = %v", err)
+			}
+			if cfg.TickMaxJobs != tc.wantJobs || cfg.TickMaxSeconds != tc.wantSeconds {
+				t.Errorf("tick limits = %d jobs, %d s, want %d, %d", cfg.TickMaxJobs, cfg.TickMaxSeconds, tc.wantJobs, tc.wantSeconds)
+			}
+		})
 	}
 }

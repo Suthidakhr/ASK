@@ -47,6 +47,7 @@ func requestID(base *slog.Logger) func(http.Handler) http.Handler {
 			}
 			w.Header().Set(headerRequestID, id)
 			ctx := logx.NewContext(r.Context(), base.With(logx.KeyRequestID, id))
+			ctx = logx.WithRequestID(ctx, id)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

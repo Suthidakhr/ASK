@@ -30,6 +30,10 @@ type Deps struct {
 	// Attach stores a hand-made analysis (POST /webhooks/ai-analysis); main
 	// passes the same *service.News.
 	Attach AnalysisAttacher
+	// Tick and Stats are the operator routes POST /internal/tick and
+	// GET /internal/stats (Story 4.6).
+	Tick  TickRunner
+	Stats StatsReader
 	// Machine holds the webhook/operator tokens and the client-IP header.
 	Machine MachineAuth
 }
@@ -92,10 +96,13 @@ func routes(logger *slog.Logger, deps Deps, now func() time.Time) *http.ServeMux
 			{"POST /webhooks/ai-analysis", handleAIAnalysis(deps.Attach)},
 		},
 	})
-	// The operator routes (/internal/tick, /internal/stats) join this group in Epic 4.
 	registerMachine(mux, logger, guard, machineGroup{
 		token:       deps.Machine.InternalToken,
 		disabledMsg: "internal routes disabled: INTERNAL_TOKEN not set",
+		routes: []machineRoute{
+			{"POST /internal/tick", handleTick(deps.Tick, now)},
+			{"GET /internal/stats", handleStats(deps.Stats)},
+		},
 	})
 	return mux
 }

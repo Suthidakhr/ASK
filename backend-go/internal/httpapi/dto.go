@@ -275,3 +275,67 @@ func sectorPerformanceDTOs(sectors []domain.SectorPerformance) []SectorPerforman
 	}
 	return out
 }
+
+// Operator bodies (D-098), not part of the v1 contract: POST /internal/tick
+// and GET /internal/stats. Same rules: snake_case, no omitempty, null pointers.
+
+type tickResponse struct {
+	Enqueued  int    `json:"enqueued"`
+	Processed int    `json:"processed"`
+	Remaining int    `json:"remaining"`
+	StoppedBy string `json:"stopped_by"`
+}
+
+type statsResponse struct {
+	Version     string           `json:"version"`
+	AI          string           `json:"ai"`
+	GeneratedAt domain.Timestamp `json:"generated_at"`
+	Queue       statsQueue       `json:"queue"`
+	// A map: the keys are schedule names (data, D-098); encoding/json sorts them.
+	Schedules map[string]scheduleDTO `json:"schedules"`
+	Articles  articlesDTO            `json:"articles"`
+	Claude    claudeDTO              `json:"claude"`
+}
+
+type statsQueue struct {
+	Lanes                  statsLanes  `json:"lanes"`
+	OldestQueuedAgeSeconds *int64      `json:"oldest_queued_age_seconds"`
+	DeferredByOutcome      deferredDTO `json:"deferred_by_outcome"`
+}
+
+type statsLanes struct {
+	Analysis laneCountsDTO `json:"analysis"`
+	Default  laneCountsDTO `json:"default"`
+}
+
+type laneCountsDTO struct {
+	Queued   int64 `json:"queued"`
+	Running  int64 `json:"running"`
+	Dead     int64 `json:"dead"`
+	Deferred int64 `json:"deferred"`
+}
+
+type deferredDTO struct {
+	DeferredBudget     int64 `json:"deferred_budget"`
+	DeferredOverloaded int64 `json:"deferred_overloaded"`
+}
+
+type scheduleDTO struct {
+	LastSlot      *domain.Timestamp `json:"last_slot"`
+	LastSuccessAt *domain.Timestamp `json:"last_success_at"`
+}
+
+type articlesDTO struct {
+	Ingested24h            int64    `json:"ingested_24h"`
+	Analysed24h            int64    `json:"analysed_24h"`
+	AnalysedWithin5mPct24h *float64 `json:"analysed_within_5m_pct_24h"`
+	AnalysedWithin5mPct7d  *float64 `json:"analysed_within_5m_pct_7d"`
+}
+
+type claudeDTO struct {
+	BudgetUSD             *float64 `json:"budget_usd"`
+	SpentTodayUSD         float64  `json:"spent_today_usd"`
+	ReservedUSD           float64  `json:"reserved_usd"`
+	AnalysisSpentTodayUSD float64  `json:"analysis_spent_today_usd"`
+	AnalysisShare         float64  `json:"analysis_share"`
+}

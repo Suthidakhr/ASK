@@ -62,12 +62,12 @@ The webhooks no longer have an n8n caller; v2 keeps the two that are useful for 
 |---|---|
 | `POST /webhooks/news-ingest` | `WEBHOOK_TOKEN` |
 | `POST /webhooks/ai-analysis` | `WEBHOOK_TOKEN` |
-| `/internal/*` (operator endpoints, Epic 4) | `INTERNAL_TOKEN` |
+| `POST /internal/tick`, `GET /internal/stats` (operator endpoints, below) | `INTERNAL_TOKEN` |
 
 - **Authentication.** Every request must send `Authorization: Bearer <token>`. A missing header, another scheme or a wrong token → **401** `{"detail":"Unauthorized"}` with `WWW-Authenticate: Bearer`.
 - **Not configured → not there.** If the token's environment variable is unset, its routes are not registered and answer **404** `{"detail":"Not Found"}`.
 - **Rate limit.** Per client IP, shared by all machine routes: 1 request per second with bursts of up to 10. Over the limit → **429** `{"detail":"Too Many Requests"}` with a `Retry-After` header in whole seconds. The limit is checked before the token, so failed attempts count too. Behind a hosting proxy the client IP is read from the header named by `TRUSTED_PROXY_HEADER` (`Fly-Client-IP` on Fly.io; on Render `X-Forwarded-For`, right-most entry), otherwise it is the TCP peer address.
-- **Status of the handlers.** Both webhooks are live: `POST /webhooks/news-ingest` and `POST /webhooks/ai-analysis` (below).
+- **Status of the handlers.** Both webhooks are live: `POST /webhooks/news-ingest` and `POST /webhooks/ai-analysis` (below), and so are the two operator endpoints (`POST /internal/tick`, `GET /internal/stats`).
 
 ### `POST /webhooks/news-ingest` in v2
 
@@ -99,6 +99,62 @@ Same payload (`AIAnalysisPayload`) and response (`{"status": "attached" | "updat
 - **`analysis_at` is kept as sent (D-096)** and returned in UTC by `GET /news/…`; it is not replaced by the server time.
 - **An attach replaces any existing analysis**, also one written by the AI worker, and marks it `source='webhook'`, so the worker never re-analyses that article (Epic 6). Use it to correct an analysis by hand. Concurrent deliveries for the same article give exactly one `attached` (D-236, D-244: the article row is locked, then the analysis is checked in a separate statement); a repeated delivery answers `updated` and leaves the same single row.
 - **Cost note.** An attach never calls Claude and queues nothing.
+
+### Operator endpoints (`/internal/*`)
+
+Two endpoints for the owner, not used by the frontend. Both need `Authorization: Bearer $INTERNAL_TOKEN`, answer **404** when `INTERNAL_TOKEN` is unset, and share the machine-route rules above (401 on a missing or wrong token — the webhook token never opens them — and 429 with `Retry-After` over the per-IP limit). The bodies are pinned by the architecture (D-098); every key is always present and `null` means "no value", never a missing key.
+
+#### `POST /internal/tick` — run the scheduler now and wait for the queue
+
+One synchronous call (D-019, D-045): (1) the scheduler's due-check, catch-up included — every schedule whose slot is due enqueues one job, as the minute loop would; (2) both lanes are woken; (3) the call waits, without polling the database, until both lanes are idle, `TICK_MAX_JOBS` results were written (default 20), or `TICK_MAX_SECONDS` passed (default 240). This is how the pipeline is driven by hand with `SCHEDULER_ENABLED=false`, and how a host without an always-on process can be kept running by an external cron. The call extends its own write deadline to `TICK_MAX_SECONDS + 15 s` (the other routes keep 30 s, D-091), so **the caller needs an HTTP timeout of at least `TICK_MAX_SECONDS + 15` seconds** (e.g. `curl --max-time 270`).
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $INTERNAL_TOKEN" http://localhost:8000/internal/tick
+```
+
+```json
+{"enqueued":1,"processed":1,"remaining":0,"stopped_by":"idle"}
+```
+
+| Field | Meaning |
+|---|---|
+| `enqueued` | Jobs the due-check of this call inserted (a slot already enqueued counts 0). |
+| `processed` | Results written to the `jobs` table during the call (from before its due-check until it stops waiting) — any result: succeeded, retry scheduled, deferred or dead. It includes jobs that started before the call and, when two ticks run at once, the other tick's jobs (both are allowed; each reports what finished during its own call). |
+| `remaining` | Queued jobs (both lanes) due when the call ended. Retries and deferrals scheduled for later are not counted. |
+| `stopped_by` | `idle` (every worker found nothing due), `max_jobs` (`TICK_MAX_JOBS` results written) or `max_seconds` (`TICK_MAX_SECONDS` passed). With `max_jobs`/`max_seconds` the lanes keep working after the answer. |
+
+Status codes: **200** as above; **503** `{"detail":"Service Unavailable"}` once a graceful shutdown has begun (also for a tick that was waiting when SIGTERM arrived); **500** `{"detail":"Internal Server Error"}` on a database error (details in the log line `tick failed`). `GET /internal/tick` → **405** with `Allow: POST`.
+
+#### `GET /internal/stats` — queue and schedule health
+
+```bash
+curl -s -H "Authorization: Bearer $INTERNAL_TOKEN" http://localhost:8000/internal/stats
+```
+
+```json
+{"version":"2.0.0","ai":"disabled","generated_at":"2026-06-22T03:00:00.000000Z",
+ "queue":{"lanes":{"analysis":{"queued":4,"running":1,"dead":2,"deferred":2},
+                   "default":{"queued":2,"running":1,"dead":1,"deferred":0}},
+          "oldest_queued_age_seconds":90,
+          "deferred_by_outcome":{"deferred_budget":1,"deferred_overloaded":1}},
+ "schedules":{"housekeeping":{"last_slot":"2026-06-21T20:30:00.000000Z","last_success_at":"2026-06-21T20:30:01.204311Z"}},
+ "articles":{"ingested_24h":0,"analysed_24h":0,"analysed_within_5m_pct_24h":null,"analysed_within_5m_pct_7d":null},
+ "claude":{"budget_usd":null,"spent_today_usd":0,"reserved_usd":0,"analysis_spent_today_usd":0,"analysis_share":0}}
+```
+
+| Field | Meaning |
+|---|---|
+| `version`, `ai` | The API version (as `GET /`) and whether AI analysis is enabled (as `GET /ready`; always `disabled` until Epic 6). |
+| `generated_at` | When the figures were read (UTC). |
+| `queue.lanes.<lane>.queued` | Every queued job of the lane, due or not, deferred ones included. |
+| `queue.lanes.<lane>.running` / `dead` | Jobs being run now / dead jobs still kept (housekeeping deletes finished jobs after 14 days). |
+| `queue.lanes.<lane>.deferred` | Queued jobs whose last result was a deferral (`deferred_budget` or `deferred_overloaded`); a subset of `queued`. |
+| `queue.oldest_queued_age_seconds` | Whole seconds the oldest **due** queued job has waited past its `run_at`; `null` when nothing is due. Future retries and deferrals are not "waiting". |
+| `queue.deferred_by_outcome` | Queued jobs per deferral outcome, both lanes. |
+| `schedules.<name>` | One key per registered schedule (today: `housekeeping`). `last_slot` is the last slot enqueued (from `schedule_runs`; `null` if it never ran); `last_success_at` is the newest succeeded job of the schedule's kind (`null` if none is kept — finished jobs are kept 14 days). |
+| `articles.*`, `claude.*` | Placeholders with the final key set: `ingested_24h` is filled by Story 5.3, the `analysed_*` figures by 6.5, `ai` and `claude.*` by 6.3a/6.3b. Until then `0` / `null`. |
+
+Each call runs three small queries and wakes the database: use it by hand, never as a health check (that is `GET /health`). Status codes: **200**; **500** on a database error (log line `stats failed`). `POST /internal/stats` → **405** with `Allow: GET, HEAD`.
 
 ### Dropped webhooks
 

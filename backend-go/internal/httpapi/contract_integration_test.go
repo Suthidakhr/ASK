@@ -43,13 +43,7 @@ func seededHandlerAt(t *testing.T, now time.Time) (http.Handler, *bytes.Buffer) 
 	ctx := context.Background()
 	// Reset first (D-181): a stale or half-migrated schema from an earlier run
 	// must not be reused; the parity run always starts from the real migrations.
-	conn, err := pgx.Connect(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = conn.Exec(ctx, `DROP TABLE IF EXISTS sector_performance, market_snapshot, theme_articles, themes, daily_briefs, ai_analyses, news_items, goose_db_version CASCADE`)
-	_ = conn.Close(ctx)
-	if err != nil {
+	if err := store.DropAppTablesForTest(ctx, url); err != nil {
 		t.Fatal(err)
 	}
 	m, err := store.NewMigrator(url)

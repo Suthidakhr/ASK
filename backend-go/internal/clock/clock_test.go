@@ -4,6 +4,7 @@ import (
 	"go/parser"
 	"go/token"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 
 var _ clock.Clock = clock.System{}
 var _ clock.Clock = clock.Fixed{}
+var _ clock.Clock = (*clock.Settable)(nil)
 
 func TestFixedReturnsItsInstant(t *testing.T) {
 	t.Parallel()
@@ -19,6 +21,50 @@ func TestFixedReturnsItsInstant(t *testing.T) {
 	c := clock.Fixed{T: want}
 	if got := c.Now(); !got.Equal(want) {
 		t.Fatalf("Fixed.Now() = %v, want %v", got, want)
+	}
+}
+
+func TestSettableMovesOnlyWhenTold(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 6, 22, 3, 0, 0, 0, time.UTC)
+	c := clock.NewSettable(start)
+	if got := c.Now(); !got.Equal(start) {
+		t.Fatalf("Now() = %v, want %v", got, start)
+	}
+	c.Advance(90 * time.Second)
+	if got, want := c.Now(), start.Add(90*time.Second); !got.Equal(want) {
+		t.Fatalf("after Advance(90s) Now() = %v, want %v", got, want)
+	}
+	later := time.Date(2026, 6, 23, 0, 0, 0, 0, time.UTC)
+	c.Set(later)
+	if got := c.Now(); !got.Equal(later) {
+		t.Fatalf("after Set Now() = %v, want %v", got, later)
+	}
+}
+
+// Run under -race: Advance and Now from two goroutines must not race.
+func TestSettableIsSafeForConcurrentUse(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 6, 22, 3, 0, 0, 0, time.UTC)
+	c := clock.NewSettable(start)
+	const n = 1000
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range n {
+			c.Advance(time.Second)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range n {
+			_ = c.Now()
+		}
+	}()
+	wg.Wait()
+	if got, want := c.Now(), start.Add(n*time.Second); !got.Equal(want) {
+		t.Fatalf("Now() = %v, want %v", got, want)
 	}
 }
 

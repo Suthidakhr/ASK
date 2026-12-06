@@ -41,7 +41,9 @@ func exec(t *testing.T, s *Store, sql string) {
 // next Up starts from an empty database (D-099, DW-28).
 func resetSchema(t *testing.T) {
 	t.Helper()
-	exec(t, openTestStore(t), `DROP TABLE IF EXISTS sector_performance, market_snapshot, theme_articles, themes, daily_briefs, ai_analyses, news_items, goose_db_version CASCADE`)
+	if err := DropAppTablesForTest(context.Background(), testURL(t)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // migratedStore resets the schema and applies the embedded migrations, so each

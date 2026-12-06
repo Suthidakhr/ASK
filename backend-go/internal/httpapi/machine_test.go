@@ -215,11 +215,14 @@ func TestIPLimiterCapSharesOneBucket(t *testing.T) {
 func TestMachineRoutesAbsentWithoutToken(t *testing.T) {
 	t.Parallel()
 	h, buf := newMachineHandler(t, MachineAuth{}, newFakeNow())
-	for _, path := range []string{"/webhooks/news-ingest", "/webhooks/ai-analysis"} {
+	for _, rt := range []struct{ method, path string }{
+		{http.MethodPost, "/webhooks/news-ingest"}, {http.MethodPost, "/webhooks/ai-analysis"},
+		{http.MethodPost, "/internal/tick"}, {http.MethodGet, "/internal/stats"},
+	} {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, machineRequest(http.MethodPost, path, "192.0.2.1:1", http.Header{"Authorization": {"Bearer " + throwawayToken(t)}}))
+		h.ServeHTTP(rec, machineRequest(rt.method, rt.path, "192.0.2.1:1", http.Header{"Authorization": {"Bearer " + throwawayToken(t)}}))
 		if rec.Code != http.StatusNotFound || rec.Body.String() != `{"detail":"Not Found"}` {
-			t.Errorf("POST %s = %d %s, want 404 Not Found", path, rec.Code, rec.Body)
+			t.Errorf("%s %s = %d %s, want 404 Not Found", rt.method, rt.path, rec.Code, rec.Body)
 		}
 	}
 	entries := logLines(t, buf)
@@ -301,17 +304,23 @@ func TestWebhookBearerAuth(t *testing.T) {
 
 func TestInternalTokenIsNotTheWebhookToken(t *testing.T) {
 	t.Parallel()
-	internal := throwawayToken(t)
-	h, _ := newMachineHandler(t, MachineAuth{WebhookToken: throwawayToken(t), InternalToken: internal}, newFakeNow())
+	internal, webhook := throwawayToken(t), throwawayToken(t)
+	h, _ := newMachineHandler(t, MachineAuth{WebhookToken: webhook, InternalToken: internal}, newFakeNow())
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, machineRequest(http.MethodPost, "/webhooks/news-ingest", "192.0.2.1:1", http.Header{"Authorization": {"Bearer " + internal}}))
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("webhook with INTERNAL_TOKEN = %d, want 401", rec.Code)
 	}
+	for _, rt := range []struct{ method, path string }{{http.MethodPost, "/internal/tick"}, {http.MethodGet, "/internal/stats"}} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, machineRequest(rt.method, rt.path, "192.0.2.1:1", http.Header{"Authorization": {"Bearer " + webhook}}))
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s with WEBHOOK_TOKEN = %d, want 401", rt.method, rt.path, rec.Code)
+		}
+	}
 }
 
-// The guard's own chain for a group, exercised with a stand-in route, as Epic 4
-// will register /internal/* behind INTERNAL_TOKEN.
+// The guard's own chain for a group, exercised with a stand-in route.
 func TestMachineGroupProtectsAnyRoute(t *testing.T) {
 	t.Parallel()
 	token := throwawayToken(t)

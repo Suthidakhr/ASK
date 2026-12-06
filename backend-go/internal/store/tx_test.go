@@ -146,3 +146,31 @@ func TestWithTxCommitFailureRunsNoHook(t *testing.T) {
 		t.Errorf("rows = %d, want 0", n)
 	}
 }
+
+// DW-29, D-260: a caller cancel after fn returned nil must not turn into a
+// commit failure (the server may have committed) nor skip the hooks.
+func TestWithTxCommitsAfterCallerCancel(t *testing.T) {
+	s := openTestStore(t)
+	resetProbe(t, s)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	hookRuns := 0
+	err := s.WithTx(ctx, func(tx Tx) error {
+		if err := insertProbe(ctx, tx, 1); err != nil {
+			return err
+		}
+		tx.AfterCommit(func() { hookRuns++ })
+		cancel()
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WithTx() = %v, want nil (fn succeeded before the cancel)", err)
+	}
+	if hookRuns != 1 {
+		t.Errorf("hook ran %d times, want 1", hookRuns)
+	}
+	if n := probeCount(context.Background(), t, s); n != 1 {
+		t.Errorf("rows = %d, want 1 (committed)", n)
+	}
+}

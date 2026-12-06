@@ -39,7 +39,7 @@ func ingestDB(t *testing.T) (*store.Store, *pgx.Conn) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	if _, err := conn.Exec(ctx, `DROP TABLE IF EXISTS sector_performance, market_snapshot, theme_articles, themes, daily_briefs, ai_analyses, news_items, goose_db_version CASCADE`); err != nil {
+	if err := store.DropAppTablesForTest(ctx, url); err != nil {
 		t.Fatal(err)
 	}
 	m, err := store.NewMigrator(url)
