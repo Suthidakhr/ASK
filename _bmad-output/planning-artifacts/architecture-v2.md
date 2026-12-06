@@ -1,6 +1,6 @@
 ---
 stepsCompleted: [1, 2, 3, 4, 5, 6, 7, 8]
-revision: 'r3.2 — 2026-12-05: readiness-check fixes D-105…D-112 on top of r3.1; r3 (final review round: r2 independently re-reviewed once, 22 fixed, 4 partial, 8 new defects; fixes D-064…D-074) plus r3.1 technical gap resolutions D-091…D-102 (the D-076 gaps); neither r3 nor r3.1 is re-reviewed'
+revision: 'r3.3 — 2026-12-06: correct course D-404/D-406 + owner feed-quality input D-422 (sprint-change-proposal-2026-12-06.md, D-411…D-426): headline near-duplicate dedupe, per-article category for mixed-topic sources, per-source cap override, D-403/D-410 recorded; adversarial review triaged as D-428 (webhook keeps URL+hash only, outlet/number/window guards, FR-N04 partial for cross-language, rolling daily quota, description-only content, shared normaliser, in-memory duplicate-URL set). r3.2 — 2026-12-05: readiness-check fixes D-105…D-112 on top of r3.1; r3 (final review round: r2 independently re-reviewed once, 22 fixed, 4 partial, 8 new defects; fixes D-064…D-074) plus r3.1 technical gap resolutions D-091…D-102 (the D-076 gaps); neither r3 nor r3.1 is re-reviewed'
 inputDocuments:
   - '_bmad-output/planning-artifacts/prds/prd-ASK-2026-06-20/prd.md'
   - '_bmad-output/planning-artifacts/ux-designs/ux-ASK-2026-06-20/DESIGN.md'
@@ -107,7 +107,7 @@ The PRD mentions n8n 14 times on 13 lines. Each is classified as either a **prod
 | OQ-1 | "Source list drives n8n workflow design" | Open question kept | Source list drives ingestion config — still ⏳ OWNER |
 | OQ-5 | "Affects architecture and n8n integration scope" | Open question kept | v2 assumes no end-user auth (PRD §5 out-of-scope) |
 
-One more n8n dependency exists outside the PRD: the frontend's optional **n8n chat widget** (`N8nChat.tsx`). The AI chat assistant is out of MVP scope (PRD §5), so v2 does not replace it; the widget already disables itself when `NEXT_PUBLIC_N8N_CHAT_URL` is unset [D-026 ⏳ OWNER].
+One more n8n dependency exists outside the PRD: the frontend's optional **n8n chat widget** (`N8nChat.tsx`). The AI chat assistant is out of MVP scope (PRD §5), so v2 does not replace it; the widget already disables itself when `NEXT_PUBLIC_N8N_CHAT_URL` is unset [D-026; owner removed chat from v2 scope, D-403].
 
 ### Scale & Complexity
 
@@ -238,7 +238,7 @@ go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 **Important decisions (shape the architecture):**
 - Router, config, observability, machine-endpoint auth and rate limits [D-008, D-028, D-051, D-047, D-050]
 - Hosting and its gate [D-045, D-022]
-- Ingestion freshness, per-source caps, normalised dedupe, category-by-source [D-043, D-049, D-057]
+- Ingestion freshness, per-run caps + rolling daily quota per source, normalised dedupe + headline near-duplicate dedupe (RSS path), category by source or per article [D-043, D-049, D-057, D-406, D-412–D-418, D-428]
 - Brief/theme scheduling semantics [D-054]
 
 **Deferred decisions (with rationale):**
@@ -246,7 +246,7 @@ go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 - Prometheus/OpenTelemetry export — no free scraping backend in scope; `/internal/stats` covers the success metrics.
 - Message Batches API (50 % cheaper, up to 24 h latency) — incompatible with the 5-min p90 for per-article analysis; possible later for themes/brief (owner decision).
 - Prompt caching beyond marking the system prompt cacheable — the analysis system prompt may fall below the 512-token minimum on current models; check `cache_read_input_tokens` in `ai_calls`.
-- Headline-similarity (near-duplicate) dedupe across sources — known gap, ⏳ OWNER (D-049).
+- Semantic (meaning-level) duplicate detection for heavily reworded headlines and **cross-language pairs (EN vs TH)** — deterministic same-language headline similarity is built (D-412, D-428); a paid method only if Story 5.4's measurement shows the need (D-416, ⏳ OWNER conditional).
 - Multi-instance deployment — v2 runs exactly one instance; boot recovery of every `running` job (D-092) assumes it.
 - Full-article scraping, conditional GET per feed, Thai-language output — not required by the PRD.
 
@@ -407,13 +407,15 @@ Attempts exhausted → `dead`. **Deferral cap** [D-106]: every deferral incremen
 - While AI is disabled, `daily_brief` and `cluster_themes` slots pass **in memory only** — no job and no `schedule_runs` write, so no DB wake [D-109]. When AI is later enabled, normal catch-up enqueues at most the latest missed slot, which the stale rule (slot before yesterday → `Done(stale)`) bounds.
 - Catch-up: only the most recent missed slot per schedule is enqueued. Overlapping FR-N01 slots share kind + key and collapse into one job.
 
-**Ingestion rules** [D-043, D-049, D-057, D-065]:
-- **Category by source:** each entry in `config/sources.json` has exactly one category (FR-N03). Mixed-topic feeds are out of scope unless the owner decides otherwise (⏳ OWNER).
+**Ingestion rules** [D-043, D-049, D-057, D-065; r3.3: D-406, D-412–D-418, D-427, D-428]:
+- **Content and licensing** [D-427, D-428]: `content` = the feed item description (RSS `<description>`, Atom `<summary>`), never `content:encoded` / Atom `<content>`; an optional per-entry `max_content_chars` cuts it rune-safely (visible text). The headline is stored verbatim. v2 does not otherwise shorten the content it shows. Each entry has an optional `outlet` (publisher, defaults to `name`).
+- **Category — fixed or per article** [D-057, D-406 → D-417, D-418, D-419]: each entry in `config/sources.json` has exactly one of `category` (single-topic source: every item gets it, `category_by=source`) or `default_category` + optional `category_map` {feed tag → category} (mixed-topic source). For a per-article source `ingest.Categorize` picks, first hit wins: the first item feed tag (gofeed `Item.Categories`) found in `category_map` (`feed_tag`) → the unique top keyword score from `config/category_rules.json` over the normalised headline + first 500 runes of content (Thai keywords as substrings, others as whole words; keywords ≥ 3 runes Latin / ≥ 2 Thai; `keyword`) → `default_category` (`default`). Tags, keywords, map keys, headline and content all pass through the one shared `domain.NormalizeText` (NFKC, zero-width characters removed, Thai repairs `เเ`→`แ` and tone/NIKHAHIT order, lowercase) — keywords and keys at boot, text at runtime (D-428). Every value is one of the five v1 categories (validated at boot; DB CHECK unchanged), so the frontend and `GET /news/categories` are unchanged. Deterministic, no Claude call; the analysis output has no category field (D-419). Correctness is measured on real articles in Story 5.4 (target ≥ 90 %, D-423).
 - **Freshness filter:** skip items with `published_at < now − NEWS_RETENTION_DAYS`, `published_at > now + 15 min`, or no parseable date; skips logged per source.
-- **Per-source cap:** at most `MAX_NEW_PER_SOURCE_PER_RUN` (default 10) new articles per source per run, newest first.
+- **Per-source cap:** at most `MAX_NEW_PER_SOURCE_PER_RUN` (default 10) new articles per source per run, newest first; plus a **rolling daily quota** so one outlet cannot flood the feed (D-424 🔁 D-428): one grouped query per run (`SELECT source, count(*) FROM news_items WHERE created_at >= now − 24 h GROUP BY source`, inside the awake slot; a few thousand rows within the 30-day purge, no index needed) and each source takes at most `min(MAX_NEW_PER_SOURCE_PER_RUN, quota − stored)` where quota = entry `max_per_day` or `MAX_NEW_PER_SOURCE_PER_DAY` (30); set from measured shares in Story 5.4. The feed order itself stays newest-first (contract).
 - **Total cap per run** [D-065]: at most `MAX_NEW_PER_RUN` new articles across all sources, newest first. Default derived from the p90 target: the ingest step itself takes ≈ 1 min of the 5-min budget, leaving ≈ 4 min = 240 s for analysis; with `ANALYSIS_CONCURRENCY = 2` workers and ≈ 30 s per Claude call, capacity = 2 × 240 s / 30 s = **16 articles**. `MAX_NEW_PER_RUN` defaults to `floor(ANALYSIS_CONCURRENCY × 240 / 30)` and can be overridden. Articles over the cap are not inserted this slot (logged) and are picked up by the next slot if still fresh.
-- **Dedupe order** [D-062]: (1) `source_url` → `duplicate` with that row's id; (2) normalised `content_hash` → `duplicate` with that row's id; (3) insert → `created`. Same on the webhook path.
-- **Normalised hash** [D-049]: SHA-256 over content with HTML stripped (`golang.org/x/net/html`), entities decoded, whitespace collapsed, lowercased. Differently worded duplicates are not detected (FR-N04 partial, ⏳ OWNER).
+- **Dedupe order** [D-062, D-414]: (1) `source_url` → `duplicate` with that row's id; (2) normalised `content_hash` → `duplicate` with that row's id; (3) **RSS path only:** headline near-duplicate → `duplicate` with the matched row's id (`matched_by=headline`); (4) insert → `created`. The webhook uses steps 1, 2 and 4 only (D-428): a manual backfill is deliberate, and returning another article's id would let `POST /webhooks/ai-analysis` overwrite that article's analysis. A duplicate of any kind writes nothing and enqueues no analysis. The `ingest_news` job keeps an in-memory, per-process set (≤ 5 000, oldest dropped) of `source_url`s that came back as hash or headline duplicates; the selection excludes them before the caps, so a duplicate that stays in its feed is checked once per process, not every slot (lost on restart — checked once more).
+- **Normalised hash** [D-049]: SHA-256 over content with HTML stripped (`golang.org/x/net/html`), entities decoded, whitespace collapsed, lowercased.
+- **Headline near-duplicate** [D-404 → D-412, D-413, D-415, D-416, 🔁 D-428]: `domain.NormalizeHeadline` = `NormalizeText` + punctuation/symbols → space, whitespace collapsed, own-source suffix ` - <source>` / ` | <source>` removed; similarity = Jaccard of rune-trigram sets. Candidates = `SELECT id, headline, source, created_at FROM news_items WHERE published_at BETWEEN $1 AND $2 ORDER BY published_at DESC, id LIMIT 500` with ± `NEAR_DUP_WINDOW_HOURS` (24) around the new article, in the ingest transaction (uses `idx_news_items_published_at`; no new column or migration). If the limit is hit a WARN is logged and the oldest candidates are skipped — this can only miss a duplicate (not expected at ≈ 100 articles/day). Candidates from the **same outlet** are skipped (resolved from the stored `source` through the source config). A headline with no number only matches candidates within 6 h. Number tokens are taken from the NFKC headline before punctuation stripping (Thai digits mapped, thousand separators dropped); if both headlines have numbers and share none → no match. Headlines < 12 runes never match. Match = highest similarity ≥ `NEAR_DUP_THRESHOLD` (0.5 provisional; `0` = off; otherwise 0.3–1), ties → earliest `created_at`. A labelled pair fixture (minimum counts per hard class) must give zero false positives. No lock: two near-duplicates ingested at the same instant may both be created (accepted, D-415). **Cost:** one indexed read (≈ 30 KB) per *new* RSS article that passed steps 1–2 (≈ 100/day ≈ 90 MB/month), because the duplicate-URL set stops re-checks; only inside an awake slot — no idle DB call, Neon CU-h unchanged, Claude spend unchanged or lower. **Coverage: partial** — same-language similar headlines only; cross-language (EN vs TH) pairs and heavily reworded headlines are not detected; Story 5.4 measures both miss rates for the owner (D-416).
 - Per-source failures are logged WARN and skipped; other sources continue (NFR-R03); the next slot is the retry for that source. Job result [D-107]: all sources succeeded → `Done(ingested)`; some failed → `Done(partial)`; **all** failed or a DB error → `Retry`.
 
 **Brief & themes semantics** [D-054, D-039, D-064]:
@@ -442,6 +444,7 @@ Attempts exhausted → `dead`. **Deferral cap** [D-106]: every deferral incremen
   - Other 4xx (400/401/403/404/413) → `Permanent`.
   - Invalid output → per the N2 rule above (no special retry-once).
 - **Prompts:** `internal/domain/prompts/{analysis,daily_brief,themes}.md` + `*.schema.json`, embedded. **Prompt versions** [D-097]: one hand-set version string **per prompt**, recorded in `internal/domain/prompts/versions.json` next to the files as `{name: {version, sha256}}` (hash over the `.md` + `.schema.json` pair). `prompt_version` is stored on every `ai_analyses`, `daily_briefs` and `themes` row; the analysis idempotency key uses the analysis prompt's version. Any edit to a prompt or schema requires bumping its version and updating the hash; `prompts_test.go` recomputes the hashes, so a silent edit fails CI.
+- **Concise summaries** [D-422 → D-425]: the analysis prompt asks for 2–4 short plain sentences (what happened, then why it matters for investors; no filler, no restated headline, no disclaimer — the frontend adds it; target ≤ 400 characters for English). The schema carries no length keyword; a summary over 600 characters (code points; no sentence splitter, D-428) logs WARN `summary_long` and is stored as returned (no retry, no extra call); the Story 6.6 spot check counts rule breaks. No category field in the output (D-419).
 - **Input trimming** [D-060]: content longer than `CLAUDE_MAX_INPUT_CHARS` (default 12 000) is cut at the last paragraph (else sentence) boundary; `input_truncated` and `input_original_chars` recorded.
 - **Spend control — three guards only** [D-041 🔁 → D-067, ⏳ OWNER: budget value]:
   1. **USD daily budget** `CLAUDE_DAILY_BUDGET_USD` (required; Bangkok day). Spent today = sum of `ai_calls.cost_usd` for today (read once at boot, then maintained in memory) + in-flight reservations. Cost = tokens × `config/claude_prices.json` prices (thinking counted as output; cache reads at cache price). Retries and failed calls that reached Claude count.
@@ -481,7 +484,7 @@ On a sleeping host, `.github/workflows/tick.yml` calls `POST /internal/tick` at 
 
 **CI** [D-030]: add a `backend-go` job to `.github/workflows/ci.yml`: `go vet`, `golangci-lint` v2, `sqlc diff`, `go test -race ./...` (unit), then `go test -race -tags integration -p 1 ./...` against a `postgres:18` service container [D-099].
 
-**Environment configuration** [D-028]: env vars parsed once at boot into a typed `config.Config` (stdlib); missing required infrastructure vars → exit with a clear message. AI vars (`CLAUDE_MODEL`, `CLAUDE_DAILY_BUDGET_USD`, `ANTHROPIC_API_KEY`) are optional at boot — if any is missing, AI is disabled (D-040) rather than the process failing. Queue/spend tuning vars added in r3: `ANALYSIS_CONCURRENCY` (2), `ANALYSIS_BUDGET_SHARE` (0.8), `MAX_NEW_PER_SOURCE_PER_RUN` (10), `MAX_NEW_PER_RUN` (derived, 16), `JOB_MAX_DEFERRALS` (50); `CLAUDE_DAILY_CALL_LIMIT` and `CLAUDE_RPM` no longer exist. `backend-go/.env.example` documents every variable.
+**Environment configuration** [D-028]: env vars parsed once at boot into a typed `config.Config` (stdlib); missing required infrastructure vars → exit with a clear message. AI vars (`CLAUDE_MODEL`, `CLAUDE_DAILY_BUDGET_USD`, `ANTHROPIC_API_KEY`) are optional at boot — if any is missing, AI is disabled (D-040) rather than the process failing. Queue/spend tuning vars added in r3: `ANALYSIS_CONCURRENCY` (2), `ANALYSIS_BUDGET_SHARE` (0.8), `MAX_NEW_PER_SOURCE_PER_RUN` (10), `MAX_NEW_PER_RUN` (derived, 16), `JOB_MAX_DEFERRALS` (50); r3.3: `NEAR_DUP_THRESHOLD` (0.5; `0` = off; else 0.3–1), `NEAR_DUP_WINDOW_HOURS` (24), `MAX_NEW_PER_SOURCE_PER_DAY` (30); `CLAUDE_DAILY_CALL_LIMIT` and `CLAUDE_RPM` no longer exist. `backend-go/.env.example` documents every variable.
 
 **Monitoring & logging** [D-051]: slog JSON to stdout. `/internal/stats` returns the pinned body (D-098): queue counts by lane and status, oldest queued age, dead job count, deferred job count by outcome, last success per schedule, articles ingested/analysed in the last 24 h, **% analysed within 5 min** (24 h and 7 d), Claude spend today vs budget and vs analysis share, AI enabled flag (`"ai":"enabled"|"disabled"`), build version.
 
@@ -495,7 +498,8 @@ Kept as instructed by the owner. Every domain-specific element has exactly one h
 
 | Domain-specific element | Single home | Pipeline depends on |
 |---|---|---|
-| Source list + category per source | `backend-go/config/sources.json` (embedded default, `SOURCES_FILE` override) | `domain.Source` |
+| Source list, `outlet`, category mode per source (fixed `category` or per-article `default_category` + `category_map`), optional `max_per_day` and `max_content_chars` | `backend-go/config/sources.json` (embedded default, `SOURCES_FILE` override) | `domain.Source` |
+| Category keyword rules (per-article sources) | `backend-go/config/category_rules.json` (embedded) | `ingest.Categorize` |
 | Category set, sector labels (from v1 `prompts.py`: Banking, Finance, Energy, Technology, Materials, Healthcare, Consumer, Industrial, Real Estate, Utilities), sentiment/direction unions, ticker reference list (empty until OQ-2) | `internal/domain/catalog.go` | typed values from `domain` |
 | Claude prompts + output schemas | `internal/domain/prompts/*.md`, `*.schema.json` | `ai.Client` (prompt name + input → validated struct) |
 | Market-data provider | `internal/market` (`Provider` interface, `none` only) | interface only |
@@ -710,7 +714,8 @@ AlphaBrief/                                  # repo root (existing)
 │   ├── README.md
 │   ├── cmd/ask/main.go                      # wiring only: config → logger → migrate (direct URL) → pool (pooled URL) → services → http + scheduler + worker lanes; signals
 │   ├── config/
-│   │   ├── sources.json                     # DOMAIN: sources + category per source (OQ-1, ⏳ OWNER); prod list empty
+│   │   ├── sources.json                     # DOMAIN: sources + fixed category or per-article mode (OQ-1, ⏳ OWNER); prod list empty
+│   │   ├── category_rules.json              # DOMAIN: keywords per category for per-article sources (D-418)
 │   │   └── claude_prices.json               # $/MTok per model id (input, output, cache read); AI refuses to start without an entry for CLAUDE_MODEL
 │   ├── scripts/
 │   │   └── record_v1_fixtures.sh            # runs v1 FastAPI with frozen clock + seed, saves responses to testdata/contract
@@ -771,7 +776,8 @@ AlphaBrief/                                  # repo root (existing)
 │   │   │   ├── themes.go        themes_test.go               # group filtering, replace active set
 │   │   │   └── housekeeping.go
 │   │   ├── ingest/
-│   │   │   ├── sources.go                                    # load + validate config/sources.json
+│   │   │   ├── sources.go                                    # load + validate config/sources.json and config/category_rules.json
+│   │   │   ├── categorize.go    categorize_test.go           # per-article category: feed tag → keyword rules → default (D-417)
 │   │   │   ├── rss.go           rss_test.go                  # gofeed, timeout, 5 MiB cap → domain.NewArticle
 │   │   │   └── testdata/*.xml
 │   │   ├── ai/                                               # pure Claude wrapper (no budget, no DB)
@@ -823,8 +829,8 @@ AlphaBrief/                                  # repo root (existing)
 |---|---|---|---|
 | FR-N01 schedule | `scheduler/schedule.go`, `pipeline/ingest.go` | `schedule_test.go` (windows, weekends, overlap collapse) | Full on always-on host; **not guaranteed on Render fallback** |
 | FR-N02, NFR-D01 attribution | `domain/types.go`, `ingest/rss.go`, migration 00001 | `rss_test.go`, store integration | Full |
-| FR-N03 one category | `config/sources.json` (category per source), `domain/catalog.go`, CHECK | `catalog_test.go` | Full for single-topic feeds; mixed feeds out of scope (⏳ OWNER) |
-| FR-N04 dedup | `service/news.go` (URL → normalised hash), unique keys | `news_test.go`, `normalize_test.go`, webhook tests | **Partial:** same URL or same normalised text; differently worded duplicates across sources not detected (⏳ OWNER) |
+| FR-N03 one category | `config/sources.json` (fixed or per-article), `config/category_rules.json`, `ingest/categorize.go`, `domain/catalog.go`, CHECK | `catalog_test.go`, `categorize_test.go` (labelled mixed feed) | Full; accuracy measured on real sources in Story 5.4 (D-423) |
+| FR-N04 dedup | `service/news.go` (URL → normalised hash → headline near-duplicate on the RSS path), `pipeline/ingest.go` (duplicate-URL set), `domain/normalize.go`, unique keys | `news_test.go`, `normalize_test.go` (incl. labelled headline pairs), webhook tests | **Partial:** same URL and same normalised text on every path; same-language similar headlines from other outlets on the RSS path; cross-language pairs and heavy rewording not detected (D-416, D-428) |
 | FR-N05 7-day window, FR-N06 `last_updated` | `service/news.go`, `queries/news.sql`; freshness filter at ingest | parity tests | Full |
 | FR-A01, A05 content & union | prompts + schemas, `ai/client.go`, `pipeline/analyze.go`, CHECKs; ticker validation pending OQ-2 | `analyze_test.go` (fake Claude), `prompts_test.go` | Full except ticker list (OQ-2) |
 | FR-A02, NFR-P03 ≤ 5 min p90 | `jobs` (post-commit wake, analysis lane), `service/stats.go` | `queue_integration_test.go` | Full on always-on host with AI enabled; **not on Render fallback** |
@@ -885,7 +891,7 @@ AlphaBrief/                                  # repo root (existing)
 
 ### Requirements Coverage Validation
 
-See the Coverage column in *Requirements to Structure Mapping*. Summary: FR-N02/N03(single-topic)/N05/N06, FR-A01 (except ticker list)/A03/A05/A06/A07, FR-T01–T04, FR-D01–D05 (except OQ-3 rule), NFR-R01/R02/R03, NFR-D01–D03, NFR-AI01/AI02 are fully supported. **Partially supported:** FR-N04 (no near-duplicate detection across sources), FR-A01 stock tickers (OQ-2 list missing). **Conditionally supported:** FR-N01 and FR-A02/NFR-P03 only on an always-on host with AI enabled — not on the Render fallback. Frontend-owned FR-UX*, NFR-C*, NFR-ACC01, NFR-P01/P02 are unchanged; the backend preserves their inputs.
+See the Coverage column in *Requirements to Structure Mapping*. Summary: FR-N02/N03/N05/N06, FR-A01 (except ticker list)/A03/A05/A06/A07, FR-T01–T04, FR-D01–D05 (except OQ-3 rule), NFR-R01/R02/R03, NFR-D01–D03, NFR-AI01/AI02 are fully supported. **Partially supported:** FR-N04 (r3.3: same-language near-duplicates on the RSS path are covered; cross-language pairs and heavy rewording are not, D-416/D-428), FR-A01 stock tickers (OQ-2 list missing). (r3.3: FR-N03 mixed-topic feeds are now covered, D-406.) **Conditionally supported:** FR-N01 and FR-A02/NFR-P03 only on an always-on host with AI enabled — not on the Render fallback. Frontend-owned FR-UX*, NFR-C*, NFR-ACC01, NFR-P01/P02 are unchanged; the backend preserves their inputs.
 
 ### Implementation Readiness Validation
 
@@ -900,15 +906,15 @@ See the Coverage column in *Requirements to Structure Mapping*. Summary: FR-N02/
 **Owner gates (block specific epics, not the start of implementation):**
 1. **Claude model + daily budget** (D-040, D-041 → D-067) — blocks the analysis/brief/themes epics from producing output (AI disabled until set). Cost table provided.
 2. **Host billing terms** (D-045) — Fly.io card/overage terms confirmed, or Render's degraded mode explicitly accepted — blocks the deployment epic.
-3. **News sources + terms of use** (D-023, PRD OQ-1) — blocks real ingestion; mixed-topic feeds decision (D-057).
+3. **News sources + terms of use** (D-023, PRD OQ-1) — blocks real ingestion (mixed-topic feeds decided by the owner, D-406).
 
 **Important gaps (⏳ OWNER, defaults in place):**
 4. SET ticker reference list (PRD OQ-2, D-058) — default: tickers accepted as returned by Claude, format-checked only (uppercase letters/digits/dots, ≤ 10 chars).
-5. Near-duplicate (headline-similarity) dedupe (D-049) — default: not implemented.
+5. Near-duplicate dedupe (D-049 → D-404) — deterministic same-language method D-412/D-428 is in scope; cross-language and heavy rewording remain gaps; a paid method only after Story 5.4's measurement (D-416).
 6. Weekend/holiday brief (PRD OQ-3, D-054) — default: skip on zero input. Known consequence (readiness M-4): after two consecutive skipped days `GET /daily-brief/` returns 404 because the fallback is yesterday only; part of the D-054 owner decision.
 7. Market data provider (D-024 → D-052) — default: no job; endpoints serve stored data (dev seed only).
 8. Secrets creation (D-047): `WEBHOOK_TOKEN`, `INTERNAL_TOKEN`, `ANTHROPIC_API_KEY`, DB URLs.
-9. Chat widget not replaced (D-026).
+9. Chat widget not replaced (D-026) — chat removed from v2 scope by the owner (D-403).
 10. Neon over-budget lever that would relax FR-N01 (D-053) — only if measurement exceeds 70 CU-h/month.
 11. Legacy `/market/overview`, `/ticker`, `/indices` mock data in production (D-112) — default: 404 in production, fixtures only with `SEED_DEMO_DATA=true`; `/stocks` hides its overview block.
 
@@ -916,7 +922,7 @@ See the Coverage column in *Requirements to Structure Mapping*. Summary: FR-N02/
 
 ### Validation Issues Addressed
 
-All 26 review findings, by number → decision: 1 → D-037; 2 → D-039; 3 → D-040, D-041; 4 → D-038, D-042; 5 → D-043; 6 → D-038; 7 → D-044; 8 → D-045; 9 → D-046; 10 → D-047; 11 → D-048; 12 → D-049; 13 → D-050, D-051, D-047, D-052 (D-036 kept); 14 → D-053; 15 → D-054; 16 → D-038, D-041; 17 → D-061; 18–19 → D-062; 20 → D-055; 21 → D-056; 22 → D-057; 23 → D-058; 24 → D-059; 25 → D-060; 26 → D-063. **r3 (re-review):** partial #4 → D-065 (total per-run cap with arithmetic); partials #9/#13/#20 → covered by N5–N8; N1 → D-064, D-072 (Neon table recounted); N2 → D-069; N3 → D-066; N4 → D-070; N5 → D-068; N6 → D-073; N7 → D-067, D-071; N8 → D-072; validation update → D-074. **r3.1 (D-076 gaps):** tick vs WriteTimeout → D-091; lease recovery → D-092; shutdown-cancel result → D-093; client IP → D-094; JSON 404/405 → D-095; webhook `analysis_at` → D-096; `PROMPT_VERSION` → D-097; stats/tick fields → D-098; integration-test DB sharing → D-099; pgx exec mode via pooler → D-100; golangci/revive `exported` → D-101; Good example enqueues only when AI enabled → D-102. **r3.2 (readiness check):** deferral cap `>=` after increment → D-106; ingest per-source failure → `Done(partial)` → D-107; 5-min metric population (`analysis_tracked`) → D-108; AI-gated slots in memory only → D-109; story ACs/splits/hygiene → D-105, D-110, D-111; legacy market mock data in production → D-112 ⏳ OWNER (default 404). Not decided here: M-4 consecutive-skip brief 404 (belongs to D-054 ⏳ OWNER). Earlier issues (River polling vs Neon, Bangkok `brief_date`, server-side `analysis_at`, webhook auth, theme FK race, 410 missing from `docs/api.md`) remain addressed.
+All 26 review findings, by number → decision: 1 → D-037; 2 → D-039; 3 → D-040, D-041; 4 → D-038, D-042; 5 → D-043; 6 → D-038; 7 → D-044; 8 → D-045; 9 → D-046; 10 → D-047; 11 → D-048; 12 → D-049; 13 → D-050, D-051, D-047, D-052 (D-036 kept); 14 → D-053; 15 → D-054; 16 → D-038, D-041; 17 → D-061; 18–19 → D-062; 20 → D-055; 21 → D-056; 22 → D-057; 23 → D-058; 24 → D-059; 25 → D-060; 26 → D-063. **r3 (re-review):** partial #4 → D-065 (total per-run cap with arithmetic); partials #9/#13/#20 → covered by N5–N8; N1 → D-064, D-072 (Neon table recounted); N2 → D-069; N3 → D-066; N4 → D-070; N5 → D-068; N6 → D-073; N7 → D-067, D-071; N8 → D-072; validation update → D-074. **r3.1 (D-076 gaps):** tick vs WriteTimeout → D-091; lease recovery → D-092; shutdown-cancel result → D-093; client IP → D-094; JSON 404/405 → D-095; webhook `analysis_at` → D-096; `PROMPT_VERSION` → D-097; stats/tick fields → D-098; integration-test DB sharing → D-099; pgx exec mode via pooler → D-100; golangci/revive `exported` → D-101; Good example enqueues only when AI enabled → D-102. **r3.2 (readiness check):** deferral cap `>=` after increment → D-106; ingest per-source failure → `Done(partial)` → D-107; 5-min metric population (`analysis_tracked`) → D-108; AI-gated slots in memory only → D-109; story ACs/splits/hygiene → D-105, D-110, D-111; legacy market mock data in production → D-112 ⏳ OWNER (default 404). Not decided here: M-4 consecutive-skip brief 404 (belongs to D-054 ⏳ OWNER). Earlier issues (River polling vs Neon, Bangkok `brief_date`, server-side `analysis_at`, webhook auth, theme FK race, 410 missing from `docs/api.md`) remain addressed. **r3.3 (correct course 2026-12-06, owner D-404/D-406/D-422):** PRD not edited → D-411; near-duplicate method/guards/order/no-lock/limit → D-412…D-416; per-article category, keyword rules, no AI category → D-417…D-419; story structure → D-420; derived docs → D-421; category accuracy target → D-423; per-source cap override → D-424 (🔁 rolling daily quota, D-428); concise analysis prompt → D-425; engaging presentation → D-426 ⏳ OWNER (future UX); adversarial review of the correct course → D-428.
 
 ### Architecture Completeness Checklist
 
@@ -962,7 +968,7 @@ All 26 review findings, by number → decision: 1 → D-037; 2 → D-039; 3 → 
 - Small dependency surface (8 Go modules plus the sqlc tool), explicit SQL, Java/Spring analogies, mandatory debugging guide.
 - Domain content isolated (owner instruction).
 
-**Areas for Future Enhancement:** OTel/metrics; River or similar if the database ever becomes always-on; Message Batches for non-urgent AI work; near-duplicate detection; "analysis unavailable" contract field; retiring v1 and n8n docs (owner).
+**Areas for Future Enhancement:** OTel/metrics; River or similar if the database ever becomes always-on; Message Batches for non-urgent AI work; semantic duplicate detection if Story 5.4 shows the need (D-416); "analysis unavailable" contract field; retiring v1 and n8n docs (owner); global (non-Thai) stock news and analysis (D-410); AI chat assistant (D-403); a more engaging feed presentation — frontend/UX work after cut-over (D-426).
 
 ### Implementation Handoff
 

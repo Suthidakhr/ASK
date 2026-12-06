@@ -3,12 +3,13 @@ project_name: 'ASK (Aware Signals & Knowledge) — v2 Go backend'
 user_name: 'Suthidakhrueanak'
 date: '2026-12-05'
 scope: 'backend-go/ only. frontend/ and the v1 backend/ stay governed by _bmad-output/project-context.md'
-sources: ['_bmad-output/planning-artifacts/architecture-v2.md (r3.2)', '_bmad-output/planning-artifacts/decision-log-v2.md', '_bmad-output/project-context.md (v1)']
+sources: ['_bmad-output/planning-artifacts/architecture-v2.md (r3.3)', '_bmad-output/planning-artifacts/decision-log-v2.md', '_bmad-output/project-context.md (v1)']
 mode: 'autonomous (orchestrator on owner behalf)'
 sections_completed:
   ['technology_stack', 'language_rules', 'framework_rules', 'testing_rules', 'quality_rules', 'workflow_rules', 'anti_patterns']
 existing_patterns_found: 0
 status: 'complete'
+updated: '2026-12-06 — correct course D-404/D-406/D-422: dedupe order, ingest category and domain-home rules (D-421); review triage D-428 (webhook URL+hash only, quota, description-only content, shared normaliser)'
 rule_count: 174
 open_gaps_listed: 0  # the 11 D-076 gaps were resolved in architecture r3.1 (D-091…D-101)
 optimized_for_llm: true
@@ -120,7 +121,7 @@ _Rules AI agents must follow when writing code in `backend-go/`. There is no Go 
 - Only `ai` imports the Anthropic SDK, only `ingest` imports gofeed, only `store` imports pgx/pgtype/sqlc/goose, and only `domain/normalize.go` imports `x/net/html`. Do not let `pgtype.*` or sqlc row types leave `store`; map them to `domain` types.
 - `service` holds every rule shared by HTTP and jobs: dedupe order, upserts, the brief fallback, archive/supersede, Bangkok dates and the budget. `POST /webhooks/news-ingest` and `pipeline/ingest.go` both call `service.News.Ingest`.
 - `scheduler` and `jobs` know nothing about news. Each `pipeline` file handles one job kind, and each `httpapi` file handles one resource.
-- Domain content has exactly one home: sources in `config/sources.json`; categories, sectors, unions and tickers in `internal/domain/catalog.go`; prompts and schemas in `internal/domain/prompts/`; the market provider in `internal/market` [D-036]. Do not hard-code these anywhere else.
+- Domain content has exactly one home: sources in `config/sources.json`; category keyword rules in `config/category_rules.json`; categories, sectors, unions and tickers in `internal/domain/catalog.go`; prompts and schemas in `internal/domain/prompts/`; the market provider in `internal/market` [D-036]. Do not hard-code these anywhere else.
 
 **Data access (pgx + sqlc + goose) [D-009, D-010, D-048]**
 - Write SQL only in `internal/store/queries/*.sql` (`-- name: X :one|:many|:exec|:execrows`). Generated code lives in `internal/store/sqlc/`: never edit it by hand, run `make generate`, and commit it (CI runs `sqlc diff`).
@@ -130,7 +131,7 @@ _Rules AI agents must follow when writing code in `backend-go/`. There is no Go 
 - `DATABASE_URL` (Neon pooled) is used for the app `pgxpool` with `MaxConns=4`, `MinConns=0`, `MaxConnIdleTime=1m`, a 10 s connect timeout and `DefaultQueryExecMode = pgx.QueryExecModeExec` (no server-side statement cache through the pooler; change only with a measured reason) [D-100]. `DATABASE_URL_DIRECT` (unpooled) is used **only** for goose under its advisory lock.
 - Only `service` opens transactions, through `store.WithTx(ctx, func(tx store.Tx) error)`. `tx.AfterCommit(fn)` hooks run only after a successful COMMIT and are dropped on rollback.
 - Make every write idempotent, using `ON CONFLICT` on the business key or an upsert [D-014]. Duplicate enqueue is a no-op through `UNIQUE(kind, idempotency_key)`.
-- Ingest dedupe order [D-062]: (1) same `source_url` → `duplicate` with the existing row's id; (2) same normalised `content_hash` → `duplicate` with that row's id; (3) insert → `created`. The webhook path follows the same order.
+- Ingest dedupe order [D-062, D-414]: (1) same `source_url` → `duplicate` with the existing row's id; (2) same normalised `content_hash` → `duplicate` with that row's id; (3) **RSS path only** (`ingest_news` call option): headline near-duplicate from another outlet within ± `NEAR_DUP_WINDOW_HOURS` (similarity ≥ `NEAR_DUP_THRESHOLD`, number/no-number/length guards) → `duplicate` with the matched row's id, `matched_by=headline` (Story 5.6, D-412/D-413/D-428); (4) insert → `created`. The webhook uses steps 1, 2, 4 only — never match a webhook article by headline (it would let the analysis webhook overwrite another article). A duplicate writes nothing and enqueues nothing.
 - `content_hash` = SHA-256 (hex, 64 chars) of normalised content: HTML stripped, entities decoded, whitespace collapsed, lowercased (`domain/normalize.go`) [D-049].
 - News ids are UUID strings. Dev-seed rows keep their `news-001`-style ids.
 
@@ -158,7 +159,7 @@ _Rules AI agents must follow when writing code in `backend-go/`. There is no Go 
 - While AI is disabled, `daily_brief` and `cluster_themes` slots pass **in memory only**: no job and no `schedule_runs` write (no DB wake) [D-064, D-109].
 
 **Pipeline rules**
-- Ingest [D-043, D-057, D-065]: each source has exactly one category. Skip items with `published_at < now − NEWS_RETENTION_DAYS`, items more than 15 min in the future, and items without a parseable date. Take at most `MAX_NEW_PER_SOURCE_PER_RUN` (10) and at most `MAX_NEW_PER_RUN` (default `floor(ANALYSIS_CONCURRENCY×240/30)` = 16) per run, newest first. A failed source logs a WARN and is skipped; the other sources continue, and the next slot is the retry for it. The job returns `Done(ingested)` if all sources succeeded, `Done(partial)` if some failed, and `Retry` only if **every** source failed or on a DB error [D-107].
+- Ingest [D-043, D-057, D-065, D-406, D-417, D-424]: each source has either a fixed `category` or per-article mode (`default_category` + `category_map`; feed tag → `config/category_rules.json` keywords → default, from Story 5.7); every result is one of the five categories, decided at ingest, never by Claude (D-419). All matching text goes through the one `domain.NormalizeText` (keywords/keys at boot, text at runtime). Each source also has a rolling 24 h quota (`max_per_day` / `MAX_NEW_PER_SOURCE_PER_DAY`) [D-428]. Content = the feed description only, never `content:encoded`; `max_content_chars` truncates rune-safely [D-427, D-428]. Skip items with `published_at < now − NEWS_RETENTION_DAYS`, items more than 15 min in the future, and items without a parseable date. Take at most `MAX_NEW_PER_SOURCE_PER_RUN` (10) and at most `MAX_NEW_PER_RUN` (default `floor(ANALYSIS_CONCURRENCY×240/30)` = 16) per run, newest first. A failed source logs a WARN and is skipped; the other sources continue, and the next slot is the retry for it. The job returns `Done(ingested)` if all sources succeeded, `Done(partial)` if some failed, and `Retry` only if **every** source failed or on a DB error [D-107].
 - Each new article is inserted, and `analyze_article` enqueued only if AI is enabled, in **one** transaction; that same transaction sets `news_items.analysis_tracked = true`. The boot backfill never sets it. Only tracked articles enter the "% analysed within 5 min" metric, defined exactly in the architecture's pinned stats body [D-108].
 - Analyze: `Done(already_analysed)` if an analysis exists with `source='webhook'` or the same `prompt_version`. `Done(stale)` if the article is gone or outside the retention window. The server sets `analysis_at`.
 - Brief and themes: `brief_date` is the Bangkok date of the **slot**, not of the run. A slot date before yesterday (Bangkok) → `Done(stale)` with no Claude call. The brief input is analysed articles with `published_at ∈ [slot−24h, slot)`; no input → `Done(skipped_no_input)`. The themes input is analysed articles within 48 h before the slot.

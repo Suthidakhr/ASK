@@ -14,13 +14,14 @@ project_name: 'ASK (Aware Signals & Knowledge) — v2 (Go backend)'
 date: '2026-12-05'
 supersedes: 'nothing — v1 epics.md is kept unchanged as the historical record of the MVP'
 status: 'complete — awaiting implementation-readiness check and the 🚦 owner gate'
+revision: 'r1 — 2026-12-06: correct course for D-404 (near-duplicate dedupe), D-406 (mixed-topic feeds) and the owner feed-quality input D-422, see sprint-change-proposal-2026-12-06.md and D-411…D-426: Stories 5.6 and 5.7 added; Stories 5.1, 5.3, 5.4, 5.5, 6.1, 6.4, 6.6, Epic 9 gate and the requirements/coverage tables updated; D-403 and D-410 recorded. r2 — 2026-12-06: adversarial-review triage of the correct course (D-428): webhook keeps URL+hash only, outlet/number/window guards, cross-language limit (FR-N04 partial), rolling daily quota per source, description-only content + max_content_chars, shared text normaliser, in-memory duplicate-URL set'
 ---
 
 # ASK v2 (Go backend) - Epic Breakdown
 
 ## Overview
 
-This document provides the complete epic and story breakdown for ASK v2, decomposing the requirements from the PRD, the UX Design (backend obligations only), and the v2 Architecture (`architecture-v2.md`, r3.2) into implementable stories. Readiness-check fixes are logged as D-105…D-112; Stories 2.3 and 6.3 are split into a/b parts (D-110) — references to "2.3" or "6.3" in the coverage tables mean both parts.
+This document provides the complete epic and story breakdown for ASK v2, decomposing the requirements from the PRD, the UX Design (backend obligations only), and the v2 Architecture (`architecture-v2.md`, r3.2 at planning; r3.3 after the 2026-12-06 correct course) into implementable stories. Readiness-check fixes are logged as D-105…D-112; Stories 2.3 and 6.3 are split into a/b parts (D-110) — references to "2.3" or "6.3" in the coverage tables mean both parts. **Correct course 2026-12-06** (`sprint-change-proposal-2026-12-06.md`, D-411…D-426, review triage D-428): near-duplicate dedupe (D-404) and per-article categories for mixed-topic feeds (D-406) are in v2 scope as new Stories 5.6 and 5.7; the owner's feed-quality input (D-422: diverse, clearly categorised, concise) adds category-accuracy checks (D-423), a rolling daily quota per source (D-424 🔁 D-428) and concise-summary rules in Epic 6 (D-425); no done story was changed or renumbered.
 
 **What v2 is:** a contract-preserving rewrite of the backend. A new Go service in `backend-go/` serves the v1 HTTP contract (`docs/api.md`, verified against `backend/app/models/schemas.py` and the routers) to the **unchanged** Next.js frontend, stores data in PostgreSQL on Neon, and replaces the n8n workflows with in-process worker lanes. v2 adds no product features and removes none.
 
@@ -64,8 +65,9 @@ From PRD §6 (29 FRs). "v2 scope" states what the Go backend must do; *frontend-
 
 FR-N01: Collect financial news from curated trusted sources on a schedule — at least every 30 min during market hours (09:00–18:00 Bangkok), at least every 2 h outside. *v2 scope:* in-process scheduler + ingest job [D-005, D-012].
 FR-N02: Store each news item with non-nullable headline, source name, source URL, timezone-aware publication timestamp, category, raw content; attribution survives to the UI. *v2 scope:* NOT NULL columns, non-pointer DTO fields.
-FR-N03: Each news item has exactly one primary category of five. *v2 scope:* five Thai contract strings [D-035]; category assigned per source [D-057].
-FR-N04: Deduplicate by URL and content hash; duplicates from different sources do not appear twice. *v2 scope:* URL then normalised hash [D-049, D-062] — partial (near-duplicates ⏳ OWNER).
+FR-N03: Each news item has exactly one primary category of five. *v2 scope:* five Thai contract strings [D-035]; a single-topic source keeps one fixed category [D-057]; a mixed-topic source gets a category per article — feed category tag → keyword rules → the source's default category, deterministic, no Claude call [D-406, D-417, D-418, D-419]; correctness measured against a ≥ 90 % target on real articles [D-423].
+*Diversity (owner input D-422):* a rolling 24 h quota of new articles per source (`MAX_NEW_PER_SOURCE_PER_DAY`, per-source `max_per_day`) keeps one outlet from flooding the feed [D-424 🔁 D-428].
+FR-N04: Deduplicate by URL and content hash; duplicates from different sources do not appear twice. *v2 scope:* URL → normalised hash [D-049, D-062] on every path; on the RSS path also a headline near-duplicate check against other outlets' articles published within a time window [D-404, D-412–D-415, D-428] — **partial: same-language similar headlines**. Cross-language pairs (an English and a Thai report of the same story) and headlines reworded beyond shared wording are explicit known limits, measured in Story 5.4 (D-416, D-428).
 FR-N05: Items older than 7 days (configurable) do not appear in the feed. *v2 scope:* read filter `NEWS_RETENTION_DAYS` + ingest freshness filter [D-043].
 FR-N06: Feed shows "Last updated"; staleness warning after 60 min in market hours. *v2 scope:* `last_updated` = newest `published_at` or `null`; display is frontend.
 FR-A01: Per item: 2–4 sentence summary, 0–3 sectors (standard labels), 0–5 tickers, sentiment union. *v2 scope:* Claude structured output + N2 validation [D-069, D-071].
@@ -126,7 +128,7 @@ From `architecture-v2.md` (r3). No starter template: hand-scaffolded Go module [
 - AR11 Typed Bangkok scheduler with catch-up of the most recent missed slot, one job per slot [D-012].
 - AR12 Housekeeping job (daily 03:30) with cascade-safe purge [D-044].
 - AR13 Two retained webhooks with bearer auth, per-IP rate limit, unregistered when token unset; four webhooks dropped [D-047, D-050].
-- AR14 Ingestion: RSS via gofeed, `config/sources.json` category per source, freshness filter, per-source and total caps, normalised content hash [D-023, D-043, D-049, D-057, D-065].
+- AR14 Ingestion: RSS via gofeed (item description only, never `content:encoded`; optional `max_content_chars`), `config/sources.json` with an `outlet`, a fixed category or per-article mode, optional `max_per_day`, `config/category_rules.json` keyword rules, freshness filter, per-run caps and a rolling daily quota per source, normalised content hash, headline near-duplicate check on the RSS path [D-023, D-043, D-049, D-057, D-065, D-406, D-412–D-418, D-427, D-428].
 - AR15 Claude via `anthropic-sdk-go/v2`, SDK retries 0, `ai` package pure, prompts embedded with `PROMPT_VERSION`, `max_tokens` per kind, paragraph-boundary truncation, outcome mapping [D-056, D-060, D-069, D-070, D-072].
 - AR16 AI disabled (no AI jobs at all) until `CLAUDE_MODEL`, `CLAUDE_DAILY_BUDGET_USD`, `ANTHROPIC_API_KEY` set and the model priced; boot backfill when enabled [D-040, D-064].
 - AR17 Spend guards: USD daily budget with in-memory reservation (1 char ≈ 1 token), analysis share 0.8, structural concurrency; every call ledgered [D-041 🔁 D-067, D-070].
@@ -137,8 +139,14 @@ From `architecture-v2.md` (r3). No starter template: hand-scaffolded Go module [
 - AR22 CI `backend-go` job: vet, golangci-lint v2.15.0, sqlc diff, `go test -race`, integration tests against `postgres:18` [D-029, D-030].
 - AR23 Container: multi-stage, distroless static, non-root; one instance only; host per owner gate [D-045]; Neon project [D-022].
 - AR24 Neon consumption acceptance: project 7-day usage; > 70 CU-h/month triggers the documented levers [D-053].
-- AR25 Cut-over: frontend rebuild + redeploy because `NEXT_PUBLIC_API_URL` is build-time [D-059]; chat widget stays disabled [D-026].
+- AR25 Cut-over: frontend rebuild + redeploy because `NEXT_PUBLIC_API_URL` is build-time [D-059]; chat widget stays disabled [D-026] — the chat feature is removed from v2 scope [D-403].
 - AR26 `docs/debugging-guide-go.md` updated in the last story of every epic [D-031].
+
+### Recorded as outside v2 scope
+
+- AI chat assistant / the n8n chat widget replacement — removed from v2 scope by the owner [D-403]; PRD §5 already lists the AI chat assistant as out of scope.
+- Global (non-Thai) stock news and analysis — future scope after v2 [D-410]. Ingestion design stays source- and language-agnostic where that costs nothing (rune-based headline similarity, Thai and English keyword rules).
+- "Engaging presentation" of the feed (owner input D-422) — a frontend/UX preference for work after cut-over; v2 keeps the frontend unchanged [D-426 ⏳ OWNER]. v2's part is content quality: fewer duplicates (5.6), accurate categories (5.7, 5.4), source diversity (5.1, 5.2, 5.4), concise summaries (6.1, 6.4, 6.6).
 
 ### UX Design Requirements
 
@@ -158,8 +166,8 @@ UX-DR7: The UX "Analysis unavailable (permanent error)" state has **no field in 
 |---|---|---|
 | FR-N01 | E4 (4.4 scheduler) · E5 (5.3 ingest schedule) · E8 (8.3 always-on host) | Conditional: not guaranteed on the Render fallback [D-045] |
 | FR-N02 | E2 (2.3 schema/DTO) · E3 (3.2 webhook validation) · E5 (5.1 RSS mapping) | |
-| FR-N03 | E2 (2.3 CHECK, categories) · E5 (5.1 category per source) | Mixed-topic feeds ⏳ D-057 |
-| FR-N04 | E3 (3.2 URL → normalised hash) · E5 (5.3 same path) | **Partial** — near-duplicates ⏳ D-049 |
+| FR-N03 | E2 (2.3 CHECK, categories) · E5 (5.1 category per source, 5.7 per-article category for mixed-topic sources) | D-057 🔁 D-406 |
+| FR-N04 | E3 (3.2 URL → normalised hash) · E5 (5.3 same path, 5.6 headline near-duplicate on the RSS path, 5.4 measured on real sources) | **Partial: same-language similar headlines** [D-404, D-428]; cross-language and heavy rewording are known limits measured in 5.4 (D-416) |
 | FR-N05 | E2 (2.3 read window) · E5 (5.2 freshness filter) | |
 | FR-N06 | E2 (2.3 `last_updated`) | Display frontend |
 | FR-A01 | E6 (6.1 prompt/schema, 6.2 client, 6.4 validation) | Ticker list ⏳ D-058 |
@@ -208,7 +216,7 @@ UX-DR7: The UX "Analysis unavailable (permanent error)" state has **no field in 
 | 2 | Frontend reads every page from v2 (Postgres read API with parity) | 9 (2.3a/2.3b) | none | 1 |
 | 3 | Secured manual backfill webhooks | 4 | none (secrets only for deployment) | 1, 2 |
 | 4 | Durable job queue, scheduler and operator endpoints | 8 | none | 1, 2, 3 (4.6 reuses the machine-route chain from 3.1) |
-| 5 | Scheduled news ingestion from RSS | 5 | **partial:** story 5.4 needs D-023, D-057 | 1–4 |
+| 5 | Scheduled news ingestion from RSS | 7 | **partial:** story 5.4 needs D-023 | 1–4 |
 | 6 | AI impact analysis with cost controls | 8 (6.3a/6.3b) | **story 6.6 needs D-040, D-041/D-067 + API key (D-047)**; built and tested with a fake Claude before that | 1–5 (5.4 not required) |
 | 7 | Daily brief and market themes | 4 | **story 7.3 needs D-040, D-041/D-067**; D-054 default applies | 1–6 |
 | 8 | Free-tier production deployment | 5 | **D-045 (host + billing), D-022 (Neon sign-up), D-047 (secrets)** | 1–7 |
@@ -231,8 +239,8 @@ Scheduled background work runs reliably: jobs survive restarts, retry with backo
 **Covers:** FR-N01 (mechanism), A02 (mechanism), D04 (mechanism), T04 (purge) · NFR-R01, P03 (mechanism) · AR10, AR11, AR12, AR19.
 
 ### Epic 5: Scheduled news ingestion from RSS
-New articles arrive on the FR-N01 cadence from configured feeds, de-duplicated, fresh-filtered, capped and categorised by source; one broken feed never blocks the others. **Gate:** production source list (story 5.4).
-**Covers:** FR-N01, N02, N03, N04 (partial), N05 · NFR-R03, D01 · AR14.
+New articles arrive on the FR-N01 cadence from configured feeds, de-duplicated (including same-language near-duplicates from different outlets), fresh-filtered, capped per run and per source per day, and categorised by source or, for mixed-topic sources, per article; one broken feed never blocks the others. **Gate:** production source list (story 5.4).
+**Covers:** FR-N01, N02, N03, N04 (same-language near-duplicates), N05 · NFR-R03, D01 · AR14.
 
 ### Epic 6: AI impact analysis with cost controls
 Every new article gets a Claude analysis within 5 min (p90) once the owner enables AI, with a hard USD daily budget, a ledger of every call and articles staying visible as "pending" whenever AI is disabled, delayed or out of budget. **Gate:** live enablement (story 6.6).
@@ -1047,9 +1055,11 @@ So that I can answer "why didn't this job run?" alone.
 
 ## Epic 5: Scheduled news ingestion from RSS
 
-New articles arrive on the FR-N01 cadence from configured feeds, de-duplicated, fresh-filtered, capped and categorised by source.
+New articles arrive on the FR-N01 cadence from configured feeds, de-duplicated (including same-language near-duplicates from different outlets), fresh-filtered, capped per run and per source per day, and categorised by source or per article.
 
-**Owner gate (partial):** Stories 5.1–5.3 and 5.5 need no owner decision (built and tested with `testdata/*.xml`; the production source list ships empty). **Story 5.4 is 🚦 GATED on ⏳ D-023** (source list + terms of use, PRD OQ-1) **and ⏳ D-057** (mixed-topic feeds). ⏳ D-049 (near-duplicate dedupe) keeps its default (not implemented).
+**Owner gate (partial):** Stories 5.1–5.3 and 5.5–5.7 need no owner decision (built and tested with `testdata/*.xml`; the production source list ships empty). **Story 5.4 is 🚦 GATED on ⏳ D-023** (source list + terms of use, PRD OQ-1). D-057 (mixed-topic feeds) is revised by the owner → D-406 and D-049 (near-duplicates) → D-404; their mechanisms are Stories 5.7 and 5.6 (correct course 2026-12-06, D-411…D-426).
+
+**Implementation order** (D-420): 5.1 → 5.2 → 5.3 → 5.6 → 5.7 → 5.4 → 5.5. Stories 5.6 and 5.7 were added after planning and keep their numbers so that no existing reference changes; `sprint-status-v2.yaml` lists the keys in this order.
 
 ### Story 5.1: Source configuration and RSS fetcher
 
@@ -1057,19 +1067,25 @@ As the owner,
 I want sources defined in one version-controlled file with exactly one category each, and a fetcher that maps feed items into validated articles,
 So that changing sources edits config, not code (D-036).
 
-**Implements:** D-023, D-036, D-057 · **Requirements:** FR-N02, N03, NFR-D01, AR14
+Scope note (D-420, D-428): this story builds the fixed-category mode plus the optional entry fields `outlet`, `max_content_chars` and `max_per_day`. The per-article category mode for mixed-topic sources is added by Story 5.7, which extends the same entry format and fetcher; do not build it here.
+
+**Implements:** D-023, D-036, D-057 (single-topic sources), D-427 (licensing), D-428 · **Requirements:** FR-N02, N03, NFR-D01, AR14
 
 **Acceptance Criteria:**
 
 **Given** `backend-go/config/sources.json` (embedded default, `SOURCES_FILE` override)
 **When** it is loaded at boot
-**Then** each entry has `name`, `url` (http/https), `category` (one of the five), `enabled`; invalid entries fail boot with a message naming the entry; the embedded production default is an empty list `[]`
+**Then** each entry has `name`, `url` (http/https), `category` (one of the five), `enabled`, and optional `outlet` (the publisher; defaults to `name`; two feeds of one publisher share it, e.g. two feeds of the same wire service), `max_content_chars` (integer ≥ 1) and `max_per_day` (integer ≥ 1, overrides `MAX_NEW_PER_SOURCE_PER_DAY`, Story 5.2); invalid entries fail boot with a message naming the entry and field; the embedded production default is an empty list `[]`
 **And** a dev example file `config/sources.example.json` documents the format (with obviously fake URLs).
 
 **Given** `ingest/rss.go` using gofeed
 **When** a feed is fetched
-**Then** the HTTP client has a 20 s timeout and the body is capped at 5 MiB; each item maps to `domain.NewArticle` with headline, source = entry name, `source_url` = item link, `published_at` (timezone-aware UTC; unparseable → item skipped with a reason), category = entry category, content = item content or description (HTML kept for hashing)
-**And** items missing headline, link or content are skipped with a reason (never stored with empty attribution).
+**Then** the HTTP client has a 20 s timeout and the body is capped at 5 MiB; each item maps to `domain.NewArticle` with headline, source = entry name, `source_url` = item link, `published_at` (timezone-aware UTC; unparseable → item skipped with a reason), category = entry category, content = the item **description** only (RSS `<description>`, Atom `<summary>`; HTML kept for hashing) — **never** `content:encoded` / Atom `<content>`, which carry full article text that the sources' terms do not allow us to republish (D-427, D-428); when `max_content_chars` is set, the description is cut to at most that many runes (rune-safe, never inside a UTF-8 sequence; tags stripped first so the limit counts visible text)
+**And** items missing headline, link or description are skipped with a reason (never stored with empty attribution); the headline is stored verbatim.
+
+**Given** a testdata feed whose items carry both `<description>` and `content:encoded`, and an entry with `max_content_chars: 200`
+**When** `rss_test.go` runs
+**Then** the stored content equals the description (never the `content:encoded` text) and is at most 200 runes for Thai and English items.
 
 **Given** `ingest/testdata/*.xml` (RSS 2.0, Atom, malformed, oversized, missing dates)
 **When** `rss_test.go` runs with an `httptest` server
@@ -1081,7 +1097,7 @@ As the owner who pays for Claude and Neon,
 I want only fresh articles ingested and bursts bounded,
 So that articles that would never appear in the feed are not stored or analysed, and the 5-min p90 stays reachable.
 
-**Implements:** D-043, D-065 · **Requirements:** FR-N05, NFR-P03 (burst bound), AR14
+**Implements:** D-043, D-065, D-424 🔁 D-428 · **Requirements:** FR-N05, NFR-P03 (burst bound), AR14 (diversity: owner input D-422)
 
 **Acceptance Criteria:**
 
@@ -1092,11 +1108,16 @@ So that articles that would never appear in the feed are not stored or analysed,
 
 **Given** "new" means not already stored
 **When** caps are applied
-**Then** known URLs are excluded before counting toward the caps (one batched query, not one per item), so duplicates never consume cap slots.
+**Then** known URLs are excluded before counting toward the caps (one batched query, not one per item), together with the URLs held in the ingest job's in-memory duplicate set once Story 5.6 exists, so duplicates never consume cap slots.
+
+**Given** the rolling daily quota per source (D-428, owner input D-422: one outlet must not flood the feed)
+**When** a run selects articles
+**Then** one grouped query per run (`SELECT source, count(*) FROM news_items WHERE created_at >= now − 24 h GROUP BY source`, inside the already-awake slot; no idle call) gives each source's stored count, and a source takes at most `min(MAX_NEW_PER_SOURCE_PER_RUN, quota − count)` new articles, where quota = the entry's `max_per_day` or `MAX_NEW_PER_SOURCE_PER_DAY` (default 30); a source at its quota logs one INFO `source quota reached` with `source`, `count`, `quota`
+**And** `MAX_NEW_PER_SOURCE_PER_DAY` is added to config, `.env.example` and the guide's config table.
 
 **Given** unit tests
 **When** they run
-**Then** they cover each filter boundary, the per-source cap, the total cap across three sources, and the derived default.
+**Then** they cover each filter boundary, the per-source cap, the total cap across three sources, the derived default, and the daily quota (under, at and over quota; entry override; quota smaller than the per-run cap).
 
 ### Story 5.3: `ingest_news` job on the FR-N01 schedule with per-source isolation
 
@@ -1104,7 +1125,7 @@ As a retail investor,
 I want new articles to appear every 30 minutes in market hours and at least every 2 hours otherwise,
 So that the feed stays current.
 
-**Implements:** D-012, D-043, D-062, D-065, D-083 · **Requirements:** FR-N01, N04 (partial), NFR-R03, R01
+**Implements:** D-012, D-043, D-062, D-065, D-083 · **Requirements:** FR-N01, N04, NFR-R03, R01
 
 **Acceptance Criteria:**
 
@@ -1119,7 +1140,7 @@ So that the feed stays current.
 
 **Given** selected articles
 **When** each is stored
-**Then** it goes through `service.News.Ingest` (same URL → normalised-hash dedupe as the webhook), and the job's finish log line includes counts: fetched, skipped by reason, duplicates, created per source.
+**Then** it goes through `service.News.Ingest` (URL → normalised hash, as the webhook; the RSS-only headline near-duplicate step of Story 5.6 is switched on by this job's call option once 5.6 is done), and the job's finish log line includes counts: fetched, skipped by reason, duplicates by `matched_by`, created per source.
 
 **Given** `/internal/stats`
 **When** it is called
@@ -1135,16 +1156,28 @@ As the owner,
 I want the real launch sources configured once I have confirmed them and their terms of use,
 So that production ingestion uses only sources I am allowed to use (PRD OQ-1).
 
-**Gate:** ⏳ D-023 (source list + ToS), ⏳ D-057 (mixed-topic feeds). Do not start until the owner records both decisions in `decision-log-v2.md`.
+**Gate:** ⏳ D-023 (source list + ToS). Do not start until the owner records it in `decision-log-v2.md`. (The former second gate, D-057 mixed-topic feeds, was decided by the owner as D-406; its mechanism is Story 5.7.) Needs Stories 5.6 and 5.7 done.
 
-**Implements:** D-023, D-057 · **Requirements:** FR-N01, N03
+**Implements:** D-023, D-057 🔁 D-406, D-416, D-417, D-419, D-423, D-424 🔁 D-428, D-427 · **Requirements:** FR-N01, N03, N04
 
 **Acceptance Criteria:**
 
-**Given** the owner's confirmed list (name, URL, category, ToS note per source)
+**Given** the owner's confirmed list (name, URL, category or per-article mode, ToS note per source)
 **When** it is added to `config/sources.json`
-**Then** each source passes validation, each has exactly one category, and the ToS note is recorded in a comment file `config/SOURCES.md` (JSON has no comments)
-**And** if the owner allowed mixed-topic feeds, that decision's rule is implemented here or split into a new story (not silently approximated).
+**Then** each source passes validation; a single-topic source has a fixed `category`; a mixed-topic source has a `default_category` and a `category_map` built from the category tags its feed actually publishes (observed in a fetched sample, listed in `config/SOURCES.md`); and the ToS note is recorded in the comment file `config/SOURCES.md` (JSON has no comments)
+**And** each source's terms (D-427) are mapped to config in a table in `config/SOURCES.md` (constraint → `max_content_chars` / description-only / attribution / `outlet`), and a check of ≥ 5 stored articles per source confirms the headline is verbatim and the content equals the feed description except for the configured truncation.
+
+**Given** the real list after a local run (D-417, D-419, D-423, D-428)
+**When** at least 50 ingested articles across **all** sources (fixed and per-article) are labelled — by the owner or a reviewer who did not tune the rules, following a labelling guide written **before** labelling and kept in `config/SOURCES.md` (what each category covers and a precedence order for articles that fit two)
+**Then** the share whose stored category matches the label is recorded in the story file, per source and with the `category_by` mix (source / feed tag / keyword / default); target ≥ 90 % overall; a fixed source below 90 % is switched to per-article mode; a per-article source below target → tune `category_map` and `config/category_rules.json` and re-measure; still below → record ⏳ OWNER in the decision log (the paid option is a `category` field in the analysis output, D-419) and continue with the rule-based result.
+
+**Given** at least two days of real ingestion (D-424 🔁 D-428)
+**When** each source's share of the stored articles is computed (guide SQL "articles per source per day")
+**Then** the shares and the `source quota reached` lines are recorded in the story file, and any source above 40 % gets a lower `max_per_day` (or the global `MAX_NEW_PER_SOURCE_PER_DAY` is lowered), re-measured after one more day.
+
+**Given** at least two days of real ingestion (D-416)
+**When** the feed is reviewed for the same story from different outlets
+**Then** missed near-duplicates — split into **same-language** and **cross-language** (EN vs TH) — and wrongly merged articles (false positives) are counted as **distinct `source_url`s**, not log lines, and recorded in the story file; the headline-pair fixture is extended with pairs from the real list's items and re-run; any false positive → raise `NEAR_DUP_THRESHOLD` or narrow `NEAR_DUP_WINDOW_HOURS`; the final values become the defaults with a decision-log entry; both miss rates go to the owner as the input of D-416; a rate the owner finds unacceptable → ⏳ OWNER (any paid method, which is also the only way to catch cross-language pairs), the deterministic method stays meanwhile.
 
 **Given** a local run with the real list and `/internal/tick`
 **When** the tick completes
@@ -1156,21 +1189,202 @@ As the owner,
 I want to trace one article from feed to feed page,
 So that I can explain any missing or duplicated article.
 
-**Implements:** D-031 · **Requirements:** AR26
+**Implements:** D-031, D-414, D-417, D-428 · **Requirements:** AR26
 
 **Acceptance Criteria:**
 
 **Given** the Epic 5 chapter
 **When** the owner reads it
-**Then** it traces `ingest_news` job → fetch per source → selection (filters, caps) → `service.News.Ingest` → feed, with the exact log lines and fields (`job_id`, `source`, skip reasons, counts, `news_id`), and how to run one ingest manually with `SCHEDULER_ENABLED=false` + `/internal/tick`.
+**Then** it traces `ingest_news` job → fetch per source → categorisation (`category_by`, Story 5.7) → selection (filters, per-run caps, daily quota, in-memory duplicate-URL set) → `service.News.Ingest` (URL → hash → headline near-duplicate on the RSS path only, Story 5.6) → feed, with the exact log lines and fields (`job_id`, `source`, skip reasons, counts, `matched_by`, `similarity`, incoming and matched `headline`, `source_url`, `category_by`, `news_id`)
+**And** it shows how to recompute the similarity of two headlines with the Story 5.6 test helper, and states that the webhook keeps URL + hash dedupe only (manual backfill is deliberate)., and how to run one ingest manually with `SCHEDULER_ENABLED=false` + `/internal/tick`.
 
 **Given** the SQL section
 **When** the owner needs it
-**Then** it has queries for: articles per source per day, latest `published_at` per category (feed staleness), recent `ingest_news` jobs and outcomes, and finding why an article is missing (URL already stored? hash collision with which row?).
+**Then** it has queries for: articles per source per day, articles per category per source (per-article sources), latest `published_at` per category (feed staleness), recent `ingest_news` jobs and outcomes, the near-duplicate candidates of a headline (the window query of Story 5.6), and finding why an article is missing (URL already stored? hash collision with which row? headline near-duplicate of which row?).
 
 **Given** the failure catalogue
 **When** something goes wrong
-**Then** it covers: feed timeout / 403 / malformed XML, all items skipped as too old (clock or feed date issues), future-dated items, caps hit (and the p90 trade-off), duplicate from a different source not detected (D-049 gap), wrong category (source config), and gofeed parse differences between RSS and Atom.
+**Then** it covers: feed timeout / 403 / malformed XML, all items skipped as too old (clock or feed date issues), future-dated items, caps hit (and the p90 trade-off), `source quota reached`, near-duplicate missed (cross-language pair, reworded headline, same outlet, outside the window or the shorter no-number window, headline too short, number guard, more than 500 candidates in the window, process restarted so the duplicate-URL set was empty) or wrongly merged (`matched_by=headline` with `similarity`; tune `NEAR_DUP_*`), wrong category (fixed source config, or per-article: which `category_by` step decided and why), and gofeed parse differences between RSS and Atom.
+
+
+### Story 5.6: Near-duplicate headline dedupe on the RSS ingest path
+
+As a retail investor,
+I want the same story from different outlets to appear once in the feed,
+So that the feed looks curated, not repetitive (FR-N04, owner input D-404).
+
+This story was added by the correct course of 2026-12-06 (`sprint-change-proposal-2026-12-06.md`) and revised by its review triage (D-428). Implement it after Story 5.3 (D-420).
+
+The headline step runs **only on the RSS path**: the `ingest_news` job calls `service.News.Ingest` with the option switched on. The webhook keeps URL + content-hash dedupe only, because a manual backfill is deliberate, and a near-duplicate id returned to it would let `POST /webhooks/ai-analysis` overwrite another article's analysis (D-428).
+
+Coverage is **partial by design**: same-language similar headlines only. Cross-language pairs (EN vs TH) and heavy rewording are known limits, measured in Story 5.4 (D-416).
+
+**Implements:** D-404, D-412, D-413, D-414, D-415, D-416, D-428, D-062 · **Requirements:** FR-N04 (partial), NFR-R01, NFR-D01
+
+**Acceptance Criteria:**
+
+**Given** one shared text normaliser `domain.NormalizeText` in `internal/domain/normalize.go` (D-428, used by this story and by Story 5.7)
+**When** it runs
+**Then** it applies, in this order:
+- NFKC (`golang.org/x/text/unicode/norm`, promoted from indirect at the version already in `go.mod`);
+- removal of U+200B, U+200C, U+200D and U+FEFF;
+- Thai repairs: `เเ` (two SARA E) → `แ`; a tone mark (U+0E48–U+0E4B) directly followed by NIKHAHIT (U+0E4D) is reordered to NIKHAHIT + tone mark, so every way of typing `น้ำ` normalises identically;
+- lowercasing.
+
+**And** table tests prove equality in both directions for SARA AM as one code point vs NIKHAHIT + SARA AA, both tone/NIKHAHIT orders, `เเ` vs `แ`, and text with and without zero-width characters.
+
+**Given** `NormalizeHeadline(headline, source)`
+**When** it runs
+**Then** it applies `NormalizeText`, turns Unicode punctuation and symbols into spaces, collapses whitespace, and removes a trailing ` - <source>` / ` | <source>` segment equal (after `NormalizeText`) to the article's own source name
+**And** table tests cover curly vs straight quotes, the outlet suffix and Thai text without spaces.
+
+**Given** `HeadlineNumbers(headline)` (D-428)
+**When** it extracts number tokens
+**Then** it works on the NFKC headline **before** punctuation is stripped, maps Thai digits ๐–๙ to 0–9, takes `[0-9][0-9,]*(\.[0-9]+)?` as one token and drops thousand separators
+**And** table tests show `1,450.25` vs `1,425.50` and `3.21` vs `1.30` are different numbers, and `๑,๔๕๐.๒๕` equals `1,450.25`.
+
+**Given** `HeadlineSimilarity(a, b)`
+**When** it is computed
+**Then** it is the Jaccard index of the two normalised headlines' rune-trigram sets. It is `0` when:
+- either headline has fewer than 12 runes;
+- both headlines contain numbers and share none.
+
+**Given** the candidate rules (D-428)
+**When** a candidate is considered
+**Then** it is skipped if:
+- it is from the **same outlet** as the new article (the outlet is resolved from the candidate's stored `source` through the loaded source config; unknown or webhook sources count as their own outlet);
+- the new headline has no number and the candidate was published more than 6 h away from the new article (a fixed constant, never wider than `NEAR_DUP_WINDOW_HOURS`).
+
+**And** the match is the candidate with the highest similarity ≥ `NEAR_DUP_THRESHOLD`; ties go to the earliest `created_at` (M5).
+
+**Given** `internal/domain/testdata/headline_pairs.json` (M2)
+**When** it is built
+**Then** it uses real headlines from the candidate feeds of D-427 where available (hand-written realistic headlines otherwise, marked as such), and has at least:
+
+| Class | Minimum pairs | Expected result |
+|---|---|---|
+| Same story from different outlets, same language | 10 | `duplicate` |
+| Recurring no-number series, including morning vs afternoon wraps | 8 | `created` |
+| Same-outlet follow-ups | 6 | `created` |
+| Same wording, different numbers | 6 | `created` |
+| Same company, different events | 4 | `created` |
+| Cross-language (EN vs TH) same story | 6 | `created` (labelled as an expected miss) |
+
+**And** at the default threshold the test requires **zero false positives**, prints the recall per class, and the recall is recorded in the story file; Story 5.4 re-runs the test after adding pairs from the real list.
+
+**Given** config
+**When** the service boots
+**Then** `NEAR_DUP_THRESHOLD` (default 0.5) is parsed; `0` turns the step off, and any value from 0.3 to 1 is accepted; any other value fails boot (L1)
+**And** `NEAR_DUP_WINDOW_HOURS` (integer 1–168, default 24) is parsed
+**And** both are added to `.env.example` and the guide's config table.
+
+**Given** a new store query `NewsHeadlinesInWindow(from, to)` in `queries/news.sql`
+**When** it runs
+**Then** it returns `id`, `headline`, `source`, `created_at` of the articles with `published_at` in `[from, to]`, `ORDER BY published_at DESC, id LIMIT 500`
+**And** its `EXPLAIN` (pasted in the story file) uses `idx_news_items_published_at`
+**And** when the limit is reached, one WARN `near-dup candidates truncated` is logged: the oldest candidates are skipped, which can only miss a duplicate, never hide an article (L2; at about 100 articles a day the limit is not expected to be hit)
+**And** there is no migration and no new column.
+
+**Given** `service.News.Ingest` called by the `ingest_news` job with the near-duplicate option on (D-414 🔁 D-428)
+**When** an article passes the URL and content-hash checks
+**Then** it reads the candidates within ± `NEAR_DUP_WINDOW_HOURS` in the same transaction; on a match it returns `("duplicate", <matched id>)` with `MatchedBy = headline` and writes nothing; otherwise it inserts as before
+**And** the duplicate log line carries `matched_by`, `similarity`, the incoming `headline`, `source` and `source_url`, and the matched `news_id`, `headline` and `source` (M3).
+
+**Given** the `ingest_news` job (D-428, H4)
+**When** an RSS item comes back as a duplicate of any kind (hash or headline; URL duplicates are already stored)
+**Then** its `source_url` goes into an in-memory, per-process set of at most 5 000 entries (least recently added dropped first), and Story 5.2's selection excludes those URLs before the caps
+**And** the same item is therefore not re-checked or re-logged on later slots. The set is lost on restart, which is accepted: the item is checked once more.
+
+**Given** the webhook `POST /webhooks/news-ingest`
+**When** an article whose headline is similar to a stored one arrives
+**Then** it is `created` (URL + hash dedupe only, unchanged)
+**And** the recorded parity fixtures pass unchanged
+**And** this story updates the v2 section of `docs/api.md`, including the endpoint summary line, to say that the webhook dedupes by URL and normalised content only, while scheduled ingestion also drops same-language near-duplicates from other outlets.
+
+**Given** the contract fixtures and the demo seed (L4)
+**When** a test computes `HeadlineSimilarity` for every pair of their headlines
+**Then** no pair is at or above the default threshold; any pair that is gets fixed or is documented in the story file.
+
+**Given** a test helper (M3)
+**When** the owner runs `go test ./internal/domain -run TestExplainHeadlineSimilarity` with `ASK_HEADLINE_A`, `ASK_HEADLINE_B` (and optionally the two source names) set
+**Then** it prints both normalised headlines, their number tokens, the similarity and the decision; without the variables it is skipped. The Story 5.5 guide shows it.
+
+**Given** integration tests on the test database
+**When** they run
+**Then** they prove:
+- a reworded headline from another outlet within the window → `duplicate` with the first id;
+- the same outlet → `created`;
+- outside the window → `created`;
+- two daily wraps with different numbers → both `created`;
+- a no-number headline 7 h apart → `created`;
+- the same near-duplicate delivered twice → the same id both times (NFR-R01);
+- a second run does not re-check a duplicate whose URL is held in the in-memory set;
+- `NEAR_DUP_THRESHOLD=0` → `created`;
+- the webhook path never matches by headline;
+- a near-duplicate writes no row in `news_items` or `jobs`.
+
+**And** no DB call is added outside an `Ingest` call (idle behaviour unchanged).
+
+### Story 5.7: Per-article category for mixed-topic sources
+
+As a retail investor,
+I want each article filed under the right one of the five categories even when its outlet covers many topics,
+So that the category filters separate the news clearly (owner inputs D-406, D-422).
+
+This story was added by the correct course of 2026-12-06 and revised by its review triage (D-428). Implement it after Story 5.6 and before 5.4 (D-420). It extends the entry format and fetcher of Story 5.1 and reuses `domain.NormalizeText` from Story 5.6.
+
+**Implements:** D-406, D-417, D-418, D-419, D-423, D-428, D-036 · **Requirements:** FR-N03, FR-UX02, FR-UX03, NFR-D01, AR14
+
+**Acceptance Criteria:**
+
+**Given** `config/sources.json`
+**When** it is loaded at boot
+**Then** each entry has exactly one of `category` (fixed mode, unchanged from 5.1) or `default_category` (per-article mode), with an optional `category_map` (feed tag → category)
+**And** every category value is one of the five
+**And** map keys are passed through `domain.NormalizeText` at boot and must stay unique after that
+**And** any invalid entry fails boot with a message naming the entry and field
+**And** `config/sources.example.json` shows both modes with obviously fake URLs; existing fixed-mode entries need no change.
+
+**Given** `config/category_rules.json` (embedded)
+**When** it is loaded at boot
+**Then** its keys are exactly the five categories
+**And** each keyword is passed through `domain.NormalizeText` at boot and must be non-empty, unique and at least 3 runes long (Latin) or 2 runes long (Thai) (M4)
+**And** invalid → boot fails naming the key
+**And** the story ships a starter keyword list per category in English and Thai (reviewed with real items in Story 5.4).
+
+**Given** the RSS fetcher
+**When** an item is mapped
+**Then** its feed category tags (gofeed `Item.Categories`: RSS `<category>`, Atom `term`) are passed to `ingest.Categorize`.
+
+**Given** `ingest.Categorize(source, item)` (a pure function; tags, headline and content go through the same `domain.NormalizeText` as the keywords and map keys, D-428 H6)
+**When** it runs
+**Then** a fixed source returns its category with `category_by=source`
+**And** a per-article source returns the first of these that hits:
+1. the first feed tag (in feed order) found in `category_map` → `feed_tag`;
+2. else the unique top keyword score > 0 over the normalised headline + the first 500 runes of normalised content (Thai-script keywords match as substrings, other keywords as whole words; score = distinct keywords hit) → `keyword`;
+3. else `default_category` → `default`.
+
+**And** table tests cover:
+- each step;
+- an unknown tag being ignored;
+- a keyword tie → default;
+- Thai substring matching with the keyword and the text typed in different forms (SARA AM one or two code points, both tone/NIKHAHIT orders, `เเ`, zero-width characters, in both directions);
+- trap cases (M4): "oil" vs "turmoil", "rate" vs "corporate", "fed" vs "federation", and a Thai keyword that is a prefix of an unrelated word.
+
+**Given** `ingest/testdata/mixed.xml` with a labelled expected category per item (tagged, keyword-only, untagged, Thai and English, plus off-topic items) (D-423)
+**When** the categoriser test runs
+**Then** every item gets its expected category.
+
+**Given** an integration test with the mixed feed and `/internal/tick`
+**When** the tick completes
+**Then** each stored article has the expected category
+**And** `GET /news/?category=พลังงาน` returns exactly the energy items
+**And** `GET /news/categories` is unchanged and the contract parity tests still pass (the five v1 categories are the only values; frontend unchanged)
+**And** the job's finish log line adds per-source counts by `category_by`, and a DEBUG line per article carries `news_id`, `category` and `category_by`.
+
+**Given** the analysis pipeline (D-419)
+**When** this story is done
+**Then** no prompt, schema or Claude call has been added or changed; the category is final at ingest.
 
 ---
 
@@ -1186,18 +1400,20 @@ As the owner,
 I want the analysis prompt and its JSON schema embedded and versioned,
 So that every analysis can be tied to the exact prompt that produced it (NFR-AI01, AI02).
 
-**Implements:** D-015 🔁 D-040 (prompts part), D-036, D-069 · **Requirements:** FR-A01, A05, NFR-AI01
+**Implements:** D-015 🔁 D-040 (prompts part), D-036, D-069, D-419, D-425 · **Requirements:** FR-A01, A05, NFR-AI01
 
 **Acceptance Criteria:**
 
 **Given** `internal/domain/prompts/analysis.md`
 **When** it is created
-**Then** it carries over v1 `SYSTEM_PROMPT` constraints (2–4 sentence plain-language summary, no price predictions, no security-specific recommendations) adapted for structured output, and is embedded with `//go:embed`.
+**Then** it carries over v1 `SYSTEM_PROMPT` constraints (2–4 sentence plain-language summary, no price predictions, no security-specific recommendations) adapted for structured output, and is embedded with `//go:embed`
+**And** it asks for a concise, to-the-point summary (owner input D-422 → D-425): 2–4 short sentences in plain words, the first saying what happened and the next why it matters for investors, no filler, hedging boilerplate, restating the headline or disclaimers (the frontend adds the disclaimer), target ≤ 400 characters for English; a `prompts_test.go` case asserts these rules are present in the prompt text. The schema keeps no length keyword (D-425).
 
 **Given** `analysis.schema.json`
 **When** it is reviewed
 **Then** it requires `summary` (string), `affected_sectors` (array, items enum = the catalog sector list, maxItems 3), `affected_stocks` (array of strings, maxItems 5), `sentiment` (enum of the union), with `additionalProperties: false`
-**And** `prompts_test.go` asserts the schema's sector enum equals `domain` catalog sectors exactly (single home, D-036) and the sentiment enum equals the union.
+**And** `prompts_test.go` asserts the schema's sector enum equals `domain` catalog sectors exactly (single home, D-036) and the sentiment enum equals the union
+**And** the schema has no `category` field: the article's category is final at ingest (Story 5.7) and the analysis does not assign or confirm it (D-419).
 
 **Given** `prompts.Version(name)` and `prompts/versions.json`
 **When** any prompt or schema file changes
@@ -1285,7 +1501,7 @@ As a retail investor,
 I want each article's analysis to contain a valid summary, sectors, tickers and sentiment,
 So that what I read is consistent and never breaks the page.
 
-**Implements:** D-069, D-072, D-058, D-060, D-064 (stale rule), D-056 · **Requirements:** FR-A01, A05, A06, NFR-AI02
+**Implements:** D-069, D-072, D-058, D-060, D-064 (stale rule), D-056, D-425, D-428 · **Requirements:** FR-A01, A05, A06, NFR-AI02
 
 **Acceptance Criteria:**
 
@@ -1295,7 +1511,8 @@ So that what I read is consistent and never breaks the page.
 
 **Given** a Claude result
 **When** it is validated
-**Then** invalid or extra sectors (beyond 3) and invalid or extra tickers (beyond 5; format uppercase letters/digits/dots ≤ 10 chars, plus membership in the OQ-2 list once that list is non-empty) are dropped with a WARN; an empty/whitespace `summary` or a sentiment outside the union → `Permanent` with outcome `invalid_output`.
+**Then** invalid or extra sectors (beyond 3) and invalid or extra tickers (beyond 5; format uppercase letters/digits/dots ≤ 10 chars, plus membership in the OQ-2 list once that list is non-empty) are dropped with a WARN; an empty/whitespace `summary` or a sentiment outside the union → `Permanent` with outcome `invalid_output`
+**And** a summary longer than 600 characters (Unicode code points, counted with `utf8.RuneCountInString`) logs one WARN `summary_long` (`news_id`, `chars`) and is stored as returned — no rewrite, no retry, no extra call (D-425 🔁 D-428: character count only, no sentence splitter).
 
 **Given** a valid result
 **When** it is stored
@@ -1349,7 +1566,7 @@ So that I know what I am paying for before any user sees it.
 
 **Gate:** ⏳ D-040 (model), ⏳ D-041/D-067 (daily budget value), ⏳ D-047 (create `ANTHROPIC_API_KEY`). Uses the local or staging environment; production is Epic 8.
 
-**Implements:** D-040, D-067, D-071 (live confirmation if not yet done), D-087 · **Requirements:** FR-A01, A02, NFR-AI02, NFR-P03
+**Implements:** D-040, D-067, D-071 (live confirmation if not yet done), D-087, D-425 · **Requirements:** FR-A01, A02, NFR-AI02, NFR-P03
 
 **Acceptance Criteria:**
 
@@ -1363,7 +1580,8 @@ So that I know what I am paying for before any user sees it.
 
 **Given** `docs/ai-quality-checklist.md`
 **When** the owner runs the NFR-AI02 spot check on a random 20-item sample
-**Then** the result (incorrect sentiment count, model, `prompt_version`) is recorded; ≥ 15 % wrong blocks Epic 9 until the prompt is fixed (new `PROMPT_VERSION`) and re-checked.
+**Then** the result (incorrect sentiment count, model, `prompt_version`) is recorded; ≥ 15 % wrong blocks Epic 9 until the prompt is fixed (new `PROMPT_VERSION`) and re-checked
+**And** the same 20 summaries are checked for concision (D-425): the count over 600 characters (as the `summary_long` WARN) and the count with filler, a restated headline or more than 4 sentences (judged by the owner) are recorded; more than 3 of 20 → revise the prompt (new `PROMPT_VERSION`) and re-check before Epic 9.
 
 **Given** Story 1.4 left the live structured-output confirmation open
 **When** this story runs
@@ -1619,7 +1837,7 @@ So that a 03:00 failure does not need anyone else.
 
 Real users see v2 data, with a documented rollback; v1 stays in the repository as history.
 
-**Owner gate:** 🚦 **⏳ D-089 (cut-over go/no-go)**, plus D-045, D-040/D-041 and D-023 decided and Epics 1–8 done. ⏳ D-026 (chat widget stays disabled) is confirmed at this point. Deleting v1 or n8n artifacts is **not** part of this epic (owner decision).
+**Owner gate:** 🚦 **⏳ D-089 (cut-over go/no-go)**, plus D-045, D-040/D-041 and D-023 decided and Epics 1–8 done. Deleting v1 or n8n artifacts is **not** part of this epic (owner decision). D-026 is confirmed by D-403: the chat feature is removed from v2 scope.
 
 ### Story 9.1: Pre-cut-over verification
 
@@ -1707,7 +1925,7 @@ So that the guide is the single place I go when something breaks.
 
 ## Final Validation (step 4)
 
-- **FR coverage:** every PRD FR and NFR appears in the coverage map; frontend-only ones (FR-A04, FR-UX01, FR-UX04 mapping, FR-UX06 ISR, NFR-P02, NFR-C01, NFR-C02, NFR-ACC01) are marked unaffected. Partial/conditional coverage is explicit: FR-N04 (near-duplicates, ⏳ D-049), FR-A01 tickers (⏳ D-058), FR-D03 weekend rule (⏳ D-054), FR-N01/FR-A02/NFR-P03 (only on an always-on host, ⏳ D-045). UX-DR7 has no story by design (contract gap).
+- **FR coverage:** every PRD FR and NFR appears in the coverage map; frontend-only ones (FR-A04, FR-UX01, FR-UX04 mapping, FR-UX06 ISR, NFR-P02, NFR-C01, NFR-C02, NFR-ACC01) are marked unaffected. Partial/conditional coverage is explicit: FR-N04 (r1/r2: same-language near-duplicates on the RSS path via Story 5.6, D-404/D-428; cross-language and heavy rewording are known limits, D-416), FR-A01 tickers (⏳ D-058), FR-D03 weekend rule (⏳ D-054), FR-N01/FR-A02/NFR-P03 (only on an always-on host, ⏳ D-045). UX-DR7 has no story by design (contract gap).
 - **Starter template:** none (D-007); Story 1.1 is the hand scaffold.
 - **Tables created when first needed:** content tables in Epic 2 (one story each), `jobs`/`schedule_runs` in 4.1, `ai_calls` in 6.3a — migration numbers 00001–00007 match the architecture's file list.
 - **No forward dependencies:** checked story by story. Extension points are introduced before they are used (budget hook in 4.2 used in 6.5; AI-gated schedules in 4.4 used in 7.1/7.2; housekeeping extended in 6.3). Ingest in Epics 3 and 5 is correct on its own because AI is disabled until Epic 6.
