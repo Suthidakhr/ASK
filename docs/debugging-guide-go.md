@@ -2,7 +2,7 @@
 
 This guide is for debugging `backend-go/` on your own. It assumes you know Java and Spring well and are new to Go. Sections 1–6 cover the basics that do not change. Section 7 has one chapter per v2 epic. The last story of each epic adds its chapter (D-031).
 
-**How this guide was checked.** Every command, log line and error message below was produced by running it on 2026-12-05 (sections 1–6 and Epic 1) or 2026-12-06 (the Epic 2 chapter, against the `postgres:18` compose database; the few earlier runs it quotes from Stories 2.1–2.6 are labelled with their date where they appear) with Go 1.27.4 on macOS on Apple silicon and Delve 1.27.2, and pasted from the real output. Timestamps, generated request ids, temporary paths and memory addresses change on every run. Long local paths are shortened: `$GOROOT/src/` stands for the Go standard library, `$GOMODCACHE/` for the module cache, and `backend-go/…` for this repository; the local user name is replaced by `<user>`. Anything that could not be run is marked **Not verified**.
+**How this guide was checked.** Every command, log line and error message below was produced by running it on 2026-12-05 (sections 1–6 and Epic 1) or 2026-12-06 (the Epic 2 and Epic 3 chapters, against the `postgres:18` compose database; the few earlier runs the Epic 2 chapter quotes from Stories 2.1–2.6 are labelled with their date where they appear) with Go 1.27.4 on macOS on Apple silicon and Delve 1.27.2, and pasted from the real output. Timestamps, generated request ids, temporary paths and memory addresses change on every run. Long local paths are shortened: `$GOROOT/src/` stands for the Go standard library, `$GOMODCACHE/` for the module cache, and `backend-go/…` for this repository; the local user name is replaced by `<user>`. Anything that could not be run is marked **Not verified**.
 
 All commands run from `backend-go/` unless a step says otherwise.
 
@@ -17,6 +17,7 @@ All commands run from `backend-go/` unless a step says otherwise.
 7. [Epic chapters](#7-epic-chapters)
    - [Epic 1 — Go service foundation](#epic-1--go-service-foundation)
    - [Epic 2 — Read path and database](#epic-2--read-path-and-database)
+   - [Epic 3 — Webhooks](#epic-3--webhooks)
 
 ---
 
@@ -44,6 +45,13 @@ The server writes these lines and waits for requests. Migrations run before the 
 {"time":"2026-12-05T13:13:49.34563Z","level":"INFO","msg":"migrations applied","applied":0,"db_version":5}
 {"time":"2026-12-05T13:13:49.353852Z","level":"INFO","msg":"demo data seeded"}
 {"time":"2026-12-05T13:13:49.354048Z","level":"INFO","msg":"http server started","addr":"[::]:8767"}
+```
+
+Since Story 3.1 a boot without `WEBHOOK_TOKEN` / `INTERNAL_TOKEN` (the default: `.env.example` leaves both empty) writes two more INFO lines just before `http server started`; the webhook and `/internal/*` routes then answer 404 (real run of the built binary, Story 3.1). With a token set, its line is absent and its routes require `Authorization: Bearer <token>` (how to call and debug them: the [Epic 3 chapter](#epic-3--webhooks)):
+
+```
+{"time":"2026-12-06T00:55:29.196462Z","level":"INFO","msg":"webhook routes disabled: WEBHOOK_TOKEN not set"}
+{"time":"2026-12-06T00:55:29.196471Z","level":"INFO","msg":"internal routes disabled: INTERNAL_TOKEN not set"}
 ```
 
 What the database, the migrations and the demo seed do, and what to check when a page is empty, is in the [Epic 2 chapter](#epic-2--read-path-and-database).
@@ -94,8 +102,11 @@ A second Ctrl-C during those 20 seconds kills the process immediately. If reques
 | `MIGRATE_ON_START` | `true` | `true` or `false` (any letter case) |
 | `NEWS_RETENTION_DAYS` | `7` | an integer from 1 to 3650 (days of 24 h that `GET /news/` looks back) |
 | `SEED_DEMO_DATA` | `false` | `true` or `false` (any letter case); `true` writes the demo articles at every start |
+| `WEBHOOK_TOKEN` | *(unset)* | unset/blank, or at least 32 visible ASCII characters without spaces; unset → the two webhooks are not registered (404). Local tests: a throwaway `openssl rand -hex 32`, never committed |
+| `INTERNAL_TOKEN` | *(unset)* | same rules, for `/internal/*` (Epic 4) |
+| `TRUSTED_PROXY_HEADER` | *(unset)* | an HTTP header name (stored in canonical form, e.g. `fly-client-ip` → `Fly-Client-Ip`); `X-Forwarded-For` uses its right-most entry. Unset → the TCP peer address is the client IP of the machine-route rate limit |
 
-An unset or empty variable uses the default; a missing required variable stops the process (`config: DATABASE_URL: required, not set`). An invalid value stops the process at boot with one line that names the variable (see [config errors](#config-errors-at-boot)); for the database URLs the value itself is never printed. Later epics add more variables (Claude, tokens); their rows go into this table.
+An unset or empty variable uses the default; a missing required variable stops the process (`config: DATABASE_URL: required, not set`). An invalid value stops the process at boot with one line that names the variable (see [config errors](#config-errors-at-boot)); for the database URLs the value itself is never printed. The token errors never print the value either (`config: WEBHOOK_TOKEN: must be at least 32 characters (value not shown)`). Later epics add more variables (Claude); their rows go into this table.
 
 ### How `.env` is loaded
 
@@ -157,8 +168,10 @@ Standard keys (defined once in `internal/logx/logx.go`; always use the constants
 | `stack` | Epic 1 | goroutine stack, only on `panic recovered` |
 | `port`, `log_level`, `addr` | Epic 1 | boot lines only |
 | `applied`, `db_version`, `migration`, `state`, `pending` | Epic 2 | migration lines at boot and from `ask migrate up` / `status` ([Epic 2 chapter](#migrations)) |
+| `client_ip` | Epic 3 (machine routes) | the rate-limit key of a request refused on a machine route (`auth rejected: …`, `rate limited`): the IP from `TRUSTED_PROXY_HEADER`, else the TCP peer |
 | `job_id`, `job_kind`, `lane`, `attempt`, `outcome`, `schedule` | Epic 4 (job queue) | one background job |
-| `news_id`, `source` | Epic 5 (pipeline) | one news article as it moves through ingest → analysis |
+| `news_id` | Epic 3 (webhooks), Epic 5 (pipeline) | one news article: the article a webhook created, matched as a duplicate or attached an analysis to; later its way through ingest → analysis |
+| `source` | Epic 5 (pipeline) | the source of an article or analysis in pipeline lines |
 | `model`, `input_tokens`, `output_tokens`, `cost_usd` | Epic 6 (Claude) | one Claude call |
 
 *Java comparison:* `log/slog` is the standard library's SLF4J with a JSON encoder. The logger with `request_id` travels inside `context.Context` (`logx.From(ctx)`), which works like MDC but is passed explicitly instead of living in a thread-local.
@@ -220,11 +233,11 @@ jq -r '[.time, .level, .msg, (.request_id // "-"), (.path // "-"), (.status // "
 jq -r 'select(.msg == "panic recovered") | .stack' /tmp/ask.log
 ```
 
-From Epic 4/5 onward, follow a job or an article the same way. These keys do not appear in any log line yet:
+Follow an article the same way with `news_id` (since Epic 3, [webhook lines](#following-one-request_id)), and from Epic 4 a job with `job_id` (no line has it yet):
 
 ```bash
-jq -c 'select(.job_id == "<id>")' /tmp/ask.log
 jq -c 'select(.news_id == "<id>")' /tmp/ask.log
+jq -c 'select(.job_id == "<id>")' /tmp/ask.log
 ```
 
 If the input mixes JSON with other lines (for example `make run 2>&1`), make `jq` skip the non-JSON lines:
@@ -900,7 +913,7 @@ Reading it:
 
 #### Config errors at boot
 
-An invalid value stops the process before it listens: one ERROR line, then exit code 1. The line names the variable and the bad value. Real output (`env <VAR>=<value> go run ./cmd/ask`; the `exit status 1` line comes from `go run`):
+An invalid value stops the process before it listens: one ERROR line, then exit code 1. The line names the variable and the bad value — except for secrets, whose errors name only the variable: `DATABASE_URL` and `DATABASE_URL_DIRECT` can only fail as `required, not set`, and the `WEBHOOK_TOKEN` / `INTERNAL_TOKEN` errors end with `(value not shown)` (D-152, D-217). Real output (`env <VAR>=<value> go run ./cmd/ask`; the `exit status 1` line comes from `go run`):
 
 | Input | Line |
 |---|---|
@@ -1822,7 +1835,7 @@ Each entry: **symptom** → **diagnosis** → **fix**. Every output was produced
 ```
 
   plus the go-cmp failure of `TestListNewsValidationErrors` shown in [Parity tests](#parity-tests-reading-a-failure). 422s are not logged; find them by `"status":422` in the access lines.
-- **Fix:** pass `locQuery` for query parameters and `locBody` for request bodies (Epic 3 webhooks), with the field name exactly as v1 spells it (`domain.ValidationError` field names).
+- **Fix:** pass `locQuery` for query parameters and `locBody` for request bodies (Epic 3 webhooks), with the field name exactly as v1 spells it (`domain.ValidationError` field names). How to read a webhook 422, including list-element `loc`s, is in [the Epic 3 chapter](#reading-a-422-loc).
 
 ##### A migration fails
 
@@ -1973,4 +1986,585 @@ Symptom, diagnosis and fix are in [Parity tests: reading a failure](#parity-test
 
 Start the compose database and run `make test-integration`, or set the variable as in [section 4](#build-tags). The test database is `ask_test`; the integration tests drop and recreate its tables, never touch `ask`.
 
-<!-- Next chapter: Epic 3 — written in the last story of Epic 3 (D-031). -->
+### Epic 3 — Webhooks
+
+Epic 3 added the only two write endpoints v2 keeps from v1, for manual backfills: `POST /webhooks/news-ingest` (store an article) and `POST /webhooks/ai-analysis` (attach or correct an article's analysis by hand, no Claude call). Both sit behind a bearer token and a per-IP rate limit. Open this chapter when a backfill call answers something you did not expect, or an article you sent is "missing" or "a duplicate".
+
+All runs below were done on 2026-12-06 against the compose database (`ask`, host port 55432) with the binary built by `go build -o <scratch>/ask ./cmd/ask` and started with environment variables only (the `.env.example` values, `SEED_DEMO_DATA=false`, **`PORT=8765`**; the commands below use the default `localhost:8000`). The token was a throwaway `openssl rand -hex 32` value that never touched a repository file. Readable request ids such as `ingest-3` were sent with `curl -H 'X-Request-ID: …'`. Article ids are UUIDs generated by the service and change on every run. The test articles were deleted afterwards ([clean-up](#clean-up-after-a-test)).
+
+**What exists after Epic 3** (new since Epic 2):
+
+| Package / file | Role |
+|---|---|
+| `internal/httpapi/machine.go` | the machine-route guard: per-IP rate limit, then bearer token (`machineGuard.protect`); conditional registration (`registerMachine`); client IP (`clientIP`) |
+| `internal/httpapi/webhooks.go` | the two handlers: read the body (`readWebhookBody`, 413), decode and list every invalid field (`decodeNewsIngest`, `decodeAIAnalysis`, 422), call the service, write one INFO line |
+| `internal/domain/article.go`, `analysis.go`, `normalize.go` | `NewArticle.Validate`, `AIAnalysis.Validate` (the rules shared with the Epic 5/6 workers) and `NormalizeContent` / `ContentHash` (the dedupe key) |
+| `internal/service/news.go` | `Ingest` (dedupe, then insert, in one transaction) and `AttachAnalysis` (lock the article, check, upsert, in one transaction) |
+| `internal/store/news.go`, `analyses.go` + `queries/news.sql`, `queries/analyses.sql` | the lookups, the insert and the analysis upsert |
+| `internal/config` | `WEBHOOK_TOKEN`, `INTERNAL_TOKEN`, `TRUSTED_PROXY_HEADER` ([section 1](#environment-variables)) |
+
+#### Turn the webhooks on
+
+Without `WEBHOOK_TOKEN` the two routes **do not exist**: they answer 404 like any unknown path, and the boot log says so once (D-047). Real boot without the token:
+
+```
+{"time":"2026-12-06T02:21:31.585781Z","level":"INFO","msg":"service configured","port":8765,"log_level":"info"}
+{"time":"2026-12-06T02:21:31.602163Z","level":"INFO","msg":"migrations applied","applied":0,"db_version":6}
+{"time":"2026-12-06T02:21:31.602929Z","level":"INFO","msg":"webhook routes disabled: WEBHOOK_TOKEN not set"}
+{"time":"2026-12-06T02:21:31.602962Z","level":"INFO","msg":"internal routes disabled: INTERNAL_TOKEN not set"}
+{"time":"2026-12-06T02:21:31.60306Z","level":"INFO","msg":"http server started","addr":"[::]:8765"}
+```
+
+With the token, the `webhook routes disabled` line is absent (the `internal routes disabled` line stays until you set `INTERNAL_TOKEN`, Epic 4).
+
+Set a local throwaway token in `.env` (git-ignored; never commit a token, and never reuse a deployed one locally), then give the **same** value to your shell for `curl`:
+
+```bash
+sed -i '' "s/^WEBHOOK_TOKEN=.*/WEBHOOK_TOKEN=$(openssl rand -hex 32)/" .env   # macOS sed; once
+export WEBHOOK_TOKEN="$(sed -n 's/^WEBHOOK_TOKEN=//p' .env)"                  # in every terminal that calls curl
+make run
+```
+
+(Checked on a scratch copy of `.env.example`: one `WEBHOOK_TOKEN=` line with 64 hex characters, and a 64-character shell variable.) The token must be at least 32 visible ASCII characters without spaces, or the process stops at boot with `config: WEBHOOK_TOKEN: must be at least 32 characters (value not shown)` ([config errors](#config-errors-at-boot)). After changing the token in `.env`, restart the server: it reads the token once at boot.
+
+#### How a webhook request flows
+
+The Epic 1 middleware chain runs first; the machine guard is wrapped around each webhook handler only, at registration:
+
+```
+requestID → accessLog → recoverPanic → CORS → limitBody (1 MiB) → router (404 / 405)
+  ▼
+machineGuard.protect   (machine.go)
+  1. rate limit per client IP: 1 request/s, burst 10   → 429 + Retry-After, INFO "rate limited"
+  2. exactly one "Authorization: Bearer <token>"       → 401, INFO "auth rejected: no bearer token"
+  3. token equal to WEBHOOK_TOKEN (constant time)       → 401, INFO "auth rejected: wrong token"
+  ▼
+handleNewsIngest / handleAIAnalysis   (webhooks.go)
+  readWebhookBody   Content-Length > 1 MiB, or more than 1 MiB read → 413 (no extra line)
+  decode…           every invalid field at once → 422 (no extra line)
+  ▼
+service.News.Ingest / AttachAnalysis   (service/news.go)  Validate again → one transaction
+  ▼
+store → sqlc → SQL   (queries/news.sql, queries/analyses.sql)
+  ▼
+INFO "news ingested" / "news ingest duplicate: <key>" / "analysis attached" / "analysis updated" → 200
+```
+
+*Java comparisons:* the guard is a Spring Security filter chain for one path pattern (a `OncePerRequestFilter` that checks a static bearer token), with a Bucket4j-style token bucket in front of it. The handler's decode step is `@Valid @RequestBody` plus a `MethodArgumentNotValidException` handler that returns every field error at once. `AttachAnalysis` is a `@Transactional` method that starts with a pessimistic row lock (JPA `LockModeType.PESSIMISTIC_WRITE`, i.e. `SELECT … FOR UPDATE`).
+
+What the order means in practice:
+
+- **The limit runs before the token check.** Every call counts against the bucket, also one with a wrong or missing token, so guessing tokens is throttled too. A 401 therefore uses up the bucket as fast as a 200.
+- **An unauthenticated body is never read.** A 2 MiB body without a token gets 401, not 413 (real: `big-noauth 401`).
+- **The router decides 404/405 before the guard.** With the token set, `GET /webhooks/news-ingest` answers 405 `{"detail":"Method Not Allowed"}` with `Allow: POST` and no auth check. A typo (`/webhooks/news_ingest`), a trailing slash (`/webhooks/news-ingest/`) and v1's dropped webhooks (`/webhooks/daily-brief`, …) answer 404 `{"detail":"Not Found"}` even with a valid token (all three real).
+- **One bucket per client IP for all machine routes:** both webhooks share it (and `/internal/*` will, Epic 4). `Content-Type` is not checked: a body sent with curl's default form type is decoded as JSON all the same.
+
+Where to put a breakpoint ([Delve](#debug-the-server)): `internal/httpapi/machine.go:89` (`ip := clientIP(…)`, first line of the guard, every machine call) for 401/429; `internal/httpapi/webhooks.go:37` (news-ingest) or `:111` (ai-analysis), the decode call, for 422; `service.(*News).Ingest` / `service.(*News).AttachAnalysis` for the database part. **Not verified:** these breakpoints were not run in Delve for this chapter (the line numbers are from the code on 2026-12-06 and move when the file changes).
+
+#### Calling `POST /webhooks/news-ingest`
+
+```bash
+curl -si -H "Authorization: Bearer $WEBHOOK_TOKEN" -H 'Content-Type: application/json' \
+  -H 'X-Request-ID: ingest-1' localhost:8000/webhooks/news-ingest -d '{
+  "headline": "SET index closes higher",
+  "source": "Debug",
+  "source_url": "https://example.test/dbg34/set-closes-higher",
+  "published_at": "2026-12-06T09:00:00+07:00",
+  "category": "หุ้นไทย",
+  "content": "<p>The SET index   closed <b>higher</b> today.</p>"
+}'
+```
+```
+HTTP/1.1 200 OK
+Content-Type: application/json
+Vary: Origin
+X-Request-Id: ingest-1
+Date: Sun, 06 Dec 2026 02:21:46 GMT
+Content-Length: 70
+
+{"event_id":"faf918c8-d4df-44a0-8e17-4a0682426975","status":"created"}
+```
+
+Required: `headline`, `source`, `source_url` (`http://` or `https://`), `published_at` (RFC 3339 **with** an offset), `category` (one of the five Thai categories), `content`. Optional: `summary` (string), `featured` (JSON `true`/`false` only). `event_id` is the article id (`GET /news/{event_id}` opens it).
+
+The same call again (`ingest-2`) answers `{"event_id":"faf918c8-d4df-44a0-8e17-4a0682426975","status":"duplicate"}`: same id, nothing changed. A different URL with the same text in other markup, case and spacing is a duplicate too (`ingest-3`):
+
+```bash
+curl -s -H "Authorization: Bearer $WEBHOOK_TOKEN" -H 'Content-Type: application/json' \
+  -H 'X-Request-ID: ingest-3' localhost:8000/webhooks/news-ingest -d '{
+  "headline": "SET closes higher (syndicated copy)",
+  "source": "Other wire",
+  "source_url": "https://other.example.test/news/12345",
+  "published_at": "2026-12-06T09:05:00+07:00",
+  "category": "หุ้นไทย",
+  "content": "The SET Index closed HIGHER\n today."
+}'
+```
+```
+{"event_id":"faf918c8-d4df-44a0-8e17-4a0682426975","status":"duplicate"}
+```
+
+How the service decides (`service.(*News).Ingest`, one transaction, D-062 order): look up `source_url` exactly → if no row, look up `content_hash` → if no row, insert (`InsertNews … ON CONFLICT DO NOTHING`); if a concurrent call inserted the same article between the lookups and the insert, the insert returns no row and the lookups run again (D-226). A duplicate answer **never updates** the stored article: to change one, delete it and send it again. Whether the duplicate came from the URL or the content is only in the log line (below), not in the response (v1 parity).
+
+#### Calling `POST /webhooks/ai-analysis`
+
+```bash
+curl -si -H "Authorization: Bearer $WEBHOOK_TOKEN" -H 'Content-Type: application/json' \
+  -H 'X-Request-ID: analysis-1' localhost:8000/webhooks/ai-analysis -d '{
+  "news_id": "faf918c8-d4df-44a0-8e17-4a0682426975",
+  "summary": "SET closed higher on foreign buying.",
+  "affected_sectors": ["Banking"],
+  "affected_stocks": ["KBANK", "SCB"],
+  "sentiment": "bullish",
+  "analysis_at": "2026-12-06T09:30:00+07:00"
+}'
+```
+
+| Call (real) | Status | Body |
+|---|---|---|
+| first analysis of the article (`analysis-1`) | 200 | `{"status":"attached"}` |
+| the same call again (`analysis-2`) | 200 | `{"status":"updated"}` |
+| `"news_id":"no-such-id"` with a valid body (`analysis-404`) | 404 | `{"detail":"News item not found"}` |
+
+All six fields are required; `affected_sectors` at most 3 items and `affected_stocks` at most 5 (more is a 422, a change from v1); `sentiment` is `bullish`, `bearish` or `neutral`; `analysis_at` is stored as sent (D-096). The analysis is stored with `source = 'webhook'` and no `model`, and it **replaces** whatever analysis the article had (seed, worker or an earlier webhook). The body is validated **before** the article is looked up: an invalid body for an unknown id gets 422, not 404. Note the 404 text: `News item not found` here, `News not found` on `GET /news/{id}` (both are v1's strings).
+
+#### The log lines
+
+Every webhook call writes the Epic 1 access line `http request` (with `status`). A call that reached a decision writes **one more** INFO line before it, with the same `request_id`. Real lines from the calls above:
+
+```
+{"time":"2026-12-06T02:21:46.023038Z","level":"INFO","msg":"news ingested","request_id":"ingest-1","news_id":"faf918c8-d4df-44a0-8e17-4a0682426975"}
+{"time":"2026-12-06T02:21:46.023077Z","level":"INFO","msg":"http request","request_id":"ingest-1","method":"POST","path":"/webhooks/news-ingest","status":200,"duration_ms":5}
+{"time":"2026-12-06T02:21:46.029631Z","level":"INFO","msg":"news ingest duplicate: source_url","request_id":"ingest-2","news_id":"faf918c8-d4df-44a0-8e17-4a0682426975"}
+{"time":"2026-12-06T02:21:46.029651Z","level":"INFO","msg":"http request","request_id":"ingest-2","method":"POST","path":"/webhooks/news-ingest","status":200,"duration_ms":0}
+{"time":"2026-12-06T02:21:46.036207Z","level":"INFO","msg":"news ingest duplicate: content_hash","request_id":"ingest-3","news_id":"faf918c8-d4df-44a0-8e17-4a0682426975"}
+{"time":"2026-12-06T02:21:46.036226Z","level":"INFO","msg":"http request","request_id":"ingest-3","method":"POST","path":"/webhooks/news-ingest","status":200,"duration_ms":1}
+{"time":"2026-12-06T02:21:56.732438Z","level":"INFO","msg":"analysis attached","request_id":"analysis-1","news_id":"faf918c8-d4df-44a0-8e17-4a0682426975"}
+{"time":"2026-12-06T02:21:56.732512Z","level":"INFO","msg":"http request","request_id":"analysis-1","method":"POST","path":"/webhooks/ai-analysis","status":200,"duration_ms":6}
+{"time":"2026-12-06T02:21:56.749218Z","level":"INFO","msg":"analysis updated","request_id":"analysis-2","news_id":"faf918c8-d4df-44a0-8e17-4a0682426975"}
+{"time":"2026-12-06T02:21:56.749243Z","level":"INFO","msg":"http request","request_id":"analysis-2","method":"POST","path":"/webhooks/ai-analysis","status":200,"duration_ms":4}
+{"time":"2026-12-06T02:21:56.758488Z","level":"INFO","msg":"http request","request_id":"analysis-404","method":"POST","path":"/webhooks/ai-analysis","status":404,"duration_ms":1}
+```
+
+For a duplicate, `news_id` is the **stored** article's id (the one in the response), and the key that matched is part of `msg`. The headline, content, summary and token are never logged.
+
+All Epic 3 lines (the full table, with the boot lines, is in `backend-go/README.md`, *Logs*):
+
+| `msg` | Level | When | Status the client gets | Keys |
+|---|---|---|---|---|
+| `webhook routes disabled: WEBHOOK_TOKEN not set` | INFO | boot without the token | (later calls: 404) | — |
+| `rate limited` | INFO | over 1 request/s (burst 10) from one IP | 429 + `Retry-After` | `request_id`, `client_ip` |
+| `auth rejected: no bearer token` | INFO | no `Authorization` header, more than one, another scheme, or no token after `Bearer ` | 401 | `request_id`, `client_ip` |
+| `auth rejected: wrong token` | INFO | a bearer token that is not `WEBHOOK_TOKEN` | 401 | `request_id`, `client_ip` |
+| `news ingested` | INFO | new article stored | 200 `created` | `request_id`, `news_id` |
+| `news ingest duplicate: source_url` / `news ingest duplicate: content_hash` | INFO | an article with that URL / that normalised content exists | 200 `duplicate` | `request_id`, `news_id` (stored article) |
+| `analysis attached` / `analysis updated` | INFO | the article had no analysis / had one | 200 | `request_id`, `news_id` |
+| `news ingest failed` / `analysis attach failed` | ERROR | the database call failed | 500 | `request_id`, `err` |
+| `news ingest read failed` / `analysis attach read failed` | ERROR | the body could not be read **and** the request was not cancelled (not reproduced, see [Body read errors](#body-read-errors-and-499)) | 500 | `request_id`, `err` |
+| `request cancelled` | INFO | the client went away, or the body read failed in a way that cancelled the request | 499 | `request_id`, `err` |
+| *(none, access line only)* | — | 404 (route not registered, unknown article), 405, 413, 422 | 404 / 405 / 413 / 422 | — |
+
+A refused call (401/429) therefore writes **two** INFO lines; a flood of bad calls doubles the log volume. That is expected (D-218), and DW-61 records it for Epic 8.
+
+#### Following one `request_id`
+
+Save the log as in [section 2](#filtering-with-jq) (`make run | tee -i /tmp/ask.log`). When you did not set `X-Request-ID`, read the generated one from the response header (`curl -si … | grep -i '^x-request-id'`). Then (all four run on the log of this chapter's calls):
+
+```bash
+# 1. Everything one call did
+jq -c 'select(.request_id == "ingest-3")' /tmp/ask.log
+```
+```
+{"time":"2026-12-06T02:21:46.036207Z","level":"INFO","msg":"news ingest duplicate: content_hash","request_id":"ingest-3","news_id":"faf918c8-d4df-44a0-8e17-4a0682426975"}
+{"time":"2026-12-06T02:21:46.036226Z","level":"INFO","msg":"http request","request_id":"ingest-3","method":"POST","path":"/webhooks/news-ingest","status":200,"duration_ms":1}
+```
+
+```bash
+# 2. Everything that happened to one article, across calls
+jq -c 'select(.news_id == "faf918c8-d4df-44a0-8e17-4a0682426975") | {time, msg, request_id}' /tmp/ask.log
+```
+```
+{"time":"2026-12-06T02:21:46.023038Z","msg":"news ingested","request_id":"ingest-1"}
+{"time":"2026-12-06T02:21:46.029631Z","msg":"news ingest duplicate: source_url","request_id":"ingest-2"}
+{"time":"2026-12-06T02:21:46.036207Z","msg":"news ingest duplicate: content_hash","request_id":"ingest-3"}
+{"time":"2026-12-06T02:21:56.732438Z","msg":"analysis attached","request_id":"analysis-1"}
+{"time":"2026-12-06T02:21:56.749218Z","msg":"analysis updated","request_id":"analysis-2"}
+```
+
+```bash
+# 3. Every webhook call and its status
+jq -c 'select(.msg == "http request" and (.path | startswith("/webhooks/"))) | {request_id, path, status}' /tmp/ask.log
+
+# 4. What each call decided: the non-access line, with the article id, client IP or error
+jq -r 'select(.request_id and .msg != "http request") | [.request_id, .msg, (.news_id // .client_ip // .err // "-")] | @tsv' /tmp/ask.log
+```
+```
+ingest-1	news ingested	faf918c8-d4df-44a0-8e17-4a0682426975
+ingest-2	news ingest duplicate: source_url	faf918c8-d4df-44a0-8e17-4a0682426975
+ingest-3	news ingest duplicate: content_hash	faf918c8-d4df-44a0-8e17-4a0682426975
+analysis-1	analysis attached	faf918c8-d4df-44a0-8e17-4a0682426975
+analysis-2	analysis updated	faf918c8-d4df-44a0-8e17-4a0682426975
+auth-none	auth rejected: no bearer token	::1
+auth-wrong	auth rejected: wrong token	::1
+…
+rl-11	rate limited	::1
+```
+
+(query 4 trimmed). A request id that appears **only** in an access line with 404, 405, 413 or 422 was refused before the service; read the response body (422) or the failure catalogue below.
+
+#### SQL for webhooks
+
+Open psql as in [the Epic 2 chapter](#inspecting-the-data-with-psql). These ran against the dev database while the test articles existed.
+
+**Find an article by URL** (the comparison is exact, like the service's: scheme, trailing slash and query string all count):
+
+```bash
+docker compose exec -T db psql -U ask -d ask <<'SQL'
+SELECT id, headline, source_url, content_hash, created_at
+FROM news_items
+WHERE source_url = 'https://example.test/dbg34/set-closes-higher';
+SQL
+```
+```
+                  id                  |        headline         |                  source_url                  |                           content_hash                           |          created_at
+--------------------------------------+-------------------------+----------------------------------------------+------------------------------------------------------------------+-------------------------------
+ faf918c8-d4df-44a0-8e17-4a0682426975 | SET index closes higher | https://example.test/dbg34/set-closes-higher | 4400177e932150cce769ef713bef7af9a72b8e411f7287b2a1c0632dcc955b5f | 2026-12-06 02:21:46.018167+00
+(1 row)
+```
+
+**Find an article by content hash:**
+
+```bash
+docker compose exec -T db psql -U ask -d ask -c "SELECT id, source_url, published_at FROM news_items WHERE content_hash = '4400177e932150cce769ef713bef7af9a72b8e411f7287b2a1c0632dcc955b5f'"
+```
+```
+                  id                  |                  source_url                  |      published_at
+--------------------------------------+----------------------------------------------+------------------------
+ faf918c8-d4df-44a0-8e17-4a0682426975 | https://example.test/dbg34/set-closes-higher | 2026-12-06 02:00:00+00
+(1 row)
+```
+
+**Which key would match a payload** — give the payload's URL and its normalised hash (next part); the service checks the URL first, so if `url_matches` is true on any row, the answer is `duplicate: source_url`:
+
+```bash
+docker compose exec -T db psql -U ask -d ask \
+  -v url='https://other.example.test/news/12345' \
+  -v hash='4400177e932150cce769ef713bef7af9a72b8e411f7287b2a1c0632dcc955b5f' <<'SQL'
+SELECT id,
+       source_url = :'url'    AS url_matches,
+       content_hash = :'hash' AS hash_matches,
+       source_url, published_at, created_at
+FROM news_items
+WHERE source_url = :'url' OR content_hash = :'hash';
+SQL
+```
+```
+                  id                  | url_matches | hash_matches |                  source_url                  |      published_at      |          created_at
+--------------------------------------+-------------+--------------+----------------------------------------------+------------------------+-------------------------------
+ faf918c8-d4df-44a0-8e17-4a0682426975 | f           | t            | https://example.test/dbg34/set-closes-higher | 2026-12-06 02:00:00+00 | 2026-12-06 02:21:46.018167+00
+(1 row)
+```
+
+(`:'url'` makes psql insert the variable as a quoted SQL literal; as in Epic 2, `-v` works with a here-document, not with `-c`.)
+
+**Compute the normalised hash of a suspected duplicate.** `content_hash` is `domain.ContentHash(content)`: the lowercase hex SHA-256 of `domain.NormalizeContent(content)`, which (D-049, D-225):
+
+1. reads the content with Go's HTML tokenizer (`golang.org/x/net/html`), keeps the text, decodes entities (`&amp;` → `&`) and drops the text inside `<script>` and `<style>`;
+2. turns every tag boundary into a space;
+3. splits on Unicode white space (`strings.Fields`: spaces, tabs, new lines, and also non-breaking spaces U+00A0) and joins with one space;
+4. lowercases (`strings.ToLower`, Unicode-aware).
+
+There is no command for it, and **PostgreSQL cannot reproduce it in general** (no HTML tokenizer). Use Go itself with a throwaway test file — same pattern as the [scratch panic test](#provoke-and-read-a-recovered-panic) in Epic 1. A program outside the module cannot do it: `go run /some/dir/main.go` that imports `internal/domain` fails with `use of internal package github.com/Suthidakhr/ASK/backend-go/internal/domain not allowed` (real). Save as `internal/domain/scratch_hash_test.go`:
+
+```go
+package domain
+
+import (
+	"os"
+	"testing"
+)
+
+func TestScratchHash(t *testing.T) {
+	b, err := os.ReadFile(os.Getenv("HASH_INPUT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("normalised:   %q", NormalizeContent(string(b)))
+	t.Logf("content_hash: %s", ContentHash(string(b)))
+}
+```
+
+Put the content in a file **outside** the repository (the exact `content` string, not the JSON; from a payload file: `jq -j .content payload.json > /tmp/suspect.txt`; from the database: `docker compose exec -T db psql -U ask -d ask -At -c "SELECT content FROM news_items WHERE id = '<id>'" > /tmp/stored.txt` — the new line psql adds at the end does not change the hash, step 3 drops it), then:
+
+```bash
+printf '%s' 'The SET Index closed HIGHER
+ today.' > /tmp/suspect.txt
+HASH_INPUT=/tmp/suspect.txt go test ./internal/domain -run TestScratchHash -count=1 -v
+rm internal/domain/scratch_hash_test.go
+```
+```
+=== RUN   TestScratchHash
+    scratch_hash_test.go:13: normalised:   "the set index closed higher today."
+    scratch_hash_test.go:14: content_hash: 4400177e932150cce769ef713bef7af9a72b8e411f7287b2a1c0632dcc955b5f
+--- PASS: TestScratchHash (0.00s)
+PASS
+ok  	github.com/Suthidakhr/ASK/backend-go/internal/domain	0.550s
+```
+
+The stored article's content (`<p>The SET index   closed <b>higher</b> today.</p>`, read back with the psql command above) gave the same `normalised` and `content_hash` lines, which is why `ingest-3` was a duplicate. Delete the scratch file afterwards; `git status` must not list it.
+
+*A SQL shortcut, only for plain text.* For content with **no** markup, **no** entities and only ASCII white space, this expression gives the same value:
+
+```sql
+SELECT encode(sha256(convert_to(lower(btrim(regexp_replace(<content>, '\s+', ' ', 'g'))), 'UTF8')), 'hex');
+```
+
+Compared with the Go helper on the dev database (`en_US.utf8`):
+
+| Content | Go `content_hash` | SQL expression | Same? |
+|---|---|---|---|
+| `The SET Index closed HIGHER\n today.` | `4400177e…` | `4400177e…` | yes |
+| `ตลาดหุ้นไทย  ปิดบวก\tวันนี้` (Thai, double space, tab) | `ba0bcb39…` | `ba0bcb39…` | yes |
+| `<p>The SET index   closed <b>higher</b> today.</p>` | `4400177e…` | `2c4cfd0f…` | **no** (markup) |
+| `The SET Index closed` + U+00A0 + `HIGHER today.` | `4400177e…` | `e91bd69b…` | **no** (`\s` does not match a non-breaking space) |
+| `S&amp;P 500 rose` | `a7c7f91a…` | `ade92924…` | **no** (entity not decoded) |
+
+So use the SQL shortcut only to rule things in quickly; when it does not match, trust the Go helper.
+
+**List analyses by source** (`webhook` = sent by hand or by the demo seed; `worker` = written by the Epic 6 AI worker, with `model` and `prompt_version`):
+
+```bash
+docker compose exec -T db psql -U ask -d ask <<'SQL'
+SELECT source, count(*) AS analyses, count(model) AS with_model, max(updated_at) AS last_written
+FROM ai_analyses GROUP BY source ORDER BY source;
+SELECT a.news_id, left(n.headline, 30) AS headline, a.source, a.sentiment, a.analysis_at, a.created_at, a.updated_at, a.model
+FROM ai_analyses a JOIN news_items n ON n.id = a.news_id
+WHERE a.source = 'webhook'
+ORDER BY a.updated_at DESC
+LIMIT 10;
+SQL
+```
+```
+ source  | analyses | with_model |         last_written
+---------+----------+------------+-------------------------------
+ webhook |        6 |          0 | 2026-12-06 02:21:56.745135+00
+(1 row)
+
+               news_id                |          headline           | source  | sentiment |          analysis_at          |          created_at           |          updated_at           | model
+--------------------------------------+-----------------------------+---------+-----------+-------------------------------+-------------------------------+-------------------------------+-------
+ faf918c8-d4df-44a0-8e17-4a0682426975 | SET index closes higher     | webhook | bullish   | 2026-12-06 02:30:00+00        | 2026-12-06 02:21:56.726208+00 | 2026-12-06 02:21:56.745135+00 |
+ news-001                             | เฟดส่งสัญญาณลดดอกเบี้ย 2 ครั้ง    | webhook | bullish   | 2026-12-05 19:57:06.014768+00 | 2026-12-06 01:42:06.014768+00 | 2026-12-06 01:42:06.014768+00 |
+ …
+(6 rows)
+```
+
+No `worker` row exists until Epic 6. `created_at` is the first attach, `updated_at` the last one: `created_at < updated_at` means the analysis was replaced at least once (here by `analysis-2`). `analysis_at` is whatever the caller sent (09:30 +07:00 = 02:30 UTC), not the time of the call.
+
+#### Concurrent attaches for one article
+
+`AttachAnalysis` runs, in one transaction: `LockNewsForAnalysis` (`SELECT id FROM news_items WHERE id = $1 FOR UPDATE`), then `NewsHasAnalysis` (a **separate** `SELECT EXISTS (…)`), then `UpsertWebhookAnalysis`. A second attach for the same article waits at the lock until the first commits; its check then runs as a new statement and sees the committed analysis. So two simultaneous first deliveries give exactly one `attached` and one `updated`, never two `attached` (D-236, D-244). *Why two statements:* under READ COMMITTED each statement takes a new snapshot; doing the check inside the `SELECT … FOR UPDATE` statement would have used the snapshot from before the wait and missed the other commit.
+
+Real run: a psql session held the row lock (`BEGIN; SELECT id FROM news_items WHERE id = '<id>' FOR UPDATE; SELECT pg_sleep(6); COMMIT`) while two identical attaches (`lock-a`, `lock-b`) were sent. During the wait:
+
+```bash
+docker compose exec -T db psql -U ask -d ask -c "SELECT pid, application_name AS app, state, wait_event_type, wait_event, left(query, 40) AS query, pg_blocking_pids(pid) AS blocked_by FROM pg_stat_activity WHERE datname = 'ask' AND pid <> pg_backend_pid() AND state <> 'idle' ORDER BY query_start"
+```
+```
+  pid  | app  | state  | wait_event_type |  wait_event   |               query               | blocked_by
+-------+------+--------+-----------------+---------------+-----------------------------------+------------
+ 10922 | psql | active | Timeout         | PgSleep       | SELECT pg_sleep(6)                | {}
+ 10915 |      | active | Lock            | transactionid | -- name: LockNewsForAnalysis :one+| {10922}
+       |      |        |                 |               | SELECT                            |
+ 10931 |      | active | Lock            | tuple         | -- name: LockNewsForAnalysis :one+| {10915}
+       |      |        |                 |               | SELECT                            |
+(3 rows)
+```
+
+Then both answered after about 5 s: one `{"status":"attached"}`, the other `{"status":"updated"}`:
+
+```
+{"time":"2026-12-06T02:24:47.293451Z","level":"INFO","msg":"analysis attached","request_id":"lock-a","news_id":"7ab631e5-6d5d-428d-bf92-ea68ffe068a6"}
+{"time":"2026-12-06T02:24:47.293479Z","level":"INFO","msg":"http request","request_id":"lock-a","method":"POST","path":"/webhooks/ai-analysis","status":200,"duration_ms":5068}
+{"time":"2026-12-06T02:24:47.295139Z","level":"INFO","msg":"analysis updated","request_id":"lock-b","news_id":"7ab631e5-6d5d-428d-bf92-ea68ffe068a6"}
+{"time":"2026-12-06T02:24:47.295157Z","level":"INFO","msg":"http request","request_id":"lock-b","method":"POST","path":"/webhooks/ai-analysis","status":200,"duration_ms":5069}
+```
+
+Which of the two gets `attached` is not fixed; only "exactly one" is. Reading `pg_stat_activity`: the first waiter waits for the holder's transaction (`transactionid`), the second for the first waiter (`tuple`); `blocked_by` names the blocker. An attach that waits has no deadline of its own (like the read handlers, DW-43): it waits until the lock is released or the client gives up (499). End a stuck holder as in [Slow or stuck queries](#slow-or-stuck-queries).
+
+**Known limit (DW-68):** the lock only serialises writers that take it. Today the webhook is the only writer of `ai_analyses` (plus the demo seed at boot). When the Epic 6 AI worker writes analyses, it must take the same lock first. Otherwise a worker could commit its analysis between the webhook's check and its upsert: the webhook would still overwrite it (correct), but answer `attached` instead of `updated`.
+
+#### Failure catalogue
+
+Each entry: **symptom** → **diagnosis** → **fix**. All outputs are real (2026-12-06) unless marked otherwise.
+
+##### 404 on a webhook: the route is not registered
+
+- **Symptom:** `POST /webhooks/news-ingest` or `/webhooks/ai-analysis` answers 404 `{"detail":"Not Found"}`, with or without an `Authorization` header; the log has only the access line (`"status":404`).
+- **Diagnosis:** look for the boot line `webhook routes disabled: WEBHOOK_TOKEN not set` (`jq -c 'select(.msg | startswith("webhook routes"))' /tmp/ask.log`). It means the **server** started without the token: `.env` has `WEBHOOK_TOKEN=` empty, or the server was started without `.env` (`go run ./cmd/ask` and the built binary do not read it). If the line is absent, check the path: a typo, a trailing slash, and v1's dropped webhooks (`/webhooks/daily-brief`, `/webhooks/themes`, `/webhooks/market-snapshot`, `/webhooks/sector-performance`) are 404 even with the token. A 405 with `Allow: POST` means the route exists and you used another method.
+- **Fix:** set the token in `.env` ([Turn the webhooks on](#turn-the-webhooks-on)) and restart; or correct the path.
+
+##### 401 `{"detail":"Unauthorized"}`
+
+The response always carries `Www-Authenticate: Bearer` and never says which check failed; the INFO line before the access line does (the token itself is never logged). Real calls:
+
+| What the client sent | Log line | Status |
+|---|---|---|
+| no `Authorization` header | `auth rejected: no bearer token` | 401 |
+| `Authorization: <token>` (prefix `Bearer ` missing) | `auth rejected: no bearer token` | 401 |
+| `Authorization: Basic <token>` (other scheme) | `auth rejected: no bearer token` | 401 |
+| `Authorization: Bearer $UNSET_VAR` (the shell variable is empty; curl then sends just `Bearer`) | `auth rejected: no bearer token` | 401 |
+| `Authorization: Bearer not-the-token` | `auth rejected: wrong token` | 401 |
+| `Authorization: Bearer  <token>` (two spaces: the second is part of the token) | `auth rejected: wrong token` | 401 |
+| `Authorization: bearer <token>` (lower case) | — (accepted: the scheme is case-insensitive) | 200 / 422 … |
+
+```
+{"time":"2026-12-06T02:22:13.360413Z","level":"INFO","msg":"auth rejected: no bearer token","request_id":"auth-none","client_ip":"::1"}
+{"time":"2026-12-06T02:22:13.360495Z","level":"INFO","msg":"http request","request_id":"auth-none","method":"POST","path":"/webhooks/news-ingest","status":401,"duration_ms":0}
+{"time":"2026-12-06T02:22:13.370688Z","level":"INFO","msg":"auth rejected: wrong token","request_id":"auth-wrong","client_ip":"::1"}
+{"time":"2026-12-06T02:22:13.370736Z","level":"INFO","msg":"http request","request_id":"auth-wrong","method":"POST","path":"/webhooks/news-ingest","status":401,"duration_ms":0}
+```
+
+- **Diagnosis:** `no bearer token` → look at how the header is built: `echo "$WEBHOOK_TOKEN" | wc -c` (65 for a 64-character token plus the new line; `1` means the variable is empty in this terminal), and that the header reads `Bearer <token>` with exactly one space. `wrong token` → the server and your shell hold different values: the token in `.env` was changed after the server started, or the shell exported a different one. Compare without printing them: `[ "$WEBHOOK_TOKEN" = "$(sed -n 's/^WEBHOOK_TOKEN=//p' .env)" ] && echo same`. "Token unset" is **not** a 401: without a server token the route is a 404 (previous entry).
+- **Fix:** re-export the variable from `.env`, or restart the server after editing `.env`.
+
+##### 429 `{"detail":"Too Many Requests"}` and `Retry-After`
+
+- **Symptom:** after a burst of calls, 429. Real (12 calls in a row from one terminal, after a 10 s pause; the body `{}` gives 422 when allowed):
+
+```bash
+for i in $(seq 1 12); do curl -s -o /dev/null -w "rl-$i %{http_code} retry-after=%header{retry-after}\n" \
+  -H "Authorization: Bearer $WEBHOOK_TOKEN" -H "X-Request-ID: rl-$i" -d '{}' localhost:8000/webhooks/news-ingest; done
+```
+```
+rl-1 422 retry-after=
+…
+rl-10 422 retry-after=
+rl-11 429 retry-after=1
+rl-12 429 retry-after=1
+```
+```
+{"time":"2026-12-06T02:22:31.738457Z","level":"INFO","msg":"rate limited","request_id":"rl-11","client_ip":"::1"}
+{"time":"2026-12-06T02:22:31.738469Z","level":"INFO","msg":"http request","request_id":"rl-11","method":"POST","path":"/webhooks/news-ingest","status":429,"duration_ms":0}
+```
+
+  A 13th call to the **other** webhook (`rl-13`, `/webhooks/ai-analysis`) was also 429 (`Retry-After: 1`): one bucket per IP for all machine routes. One second later a call was allowed again.
+- **Diagnosis:** each client IP has a token bucket of 10 that refills at 1 per second (D-050). `Retry-After` is the wait in whole seconds, rounded up, at least 1. From the code: a refused (429) call does not use up a token; every other call does, 401s and 422s included. `client_ip` in the line is the bucket key: the TCP peer address, unless `TRUSTED_PROXY_HEADER` is set (then the IP from that header; for `X-Forwarded-For` its right-most entry). Locally, `localhost` and `127.0.0.1` are **different** clients (`::1` vs `127.0.0.1`; real: with the `::1` bucket empty, a call to `127.0.0.1:…` got 422), and `X-Forwarded-For` is ignored while `TRUSTED_PROXY_HEADER` is unset (real: still 429). In production, many 429s with the **same** `client_ip` for different callers mean the proxy header is wrong and every caller shares the proxy's bucket (DW-62).
+- **Fix:** wait `Retry-After` seconds and retry; space a backfill script at one call per second (`sleep 1` between calls) after the first 10. The limit is not configurable (no env var).
+
+##### Reading a 422 `loc`
+
+Every invalid field is listed at once, in v1's field order. A 422 writes no extra log line; the access line has `"status":422`. `loc` says where: `["body", "<field>"]` for a field, `["body"]` for the whole body, and `["body", "<list field>", <index>]` — with the index as a JSON **number**, counted from 0 — for one element of a list (D-239). The parity harness compares only `loc`; `msg` and `type` are for you.
+
+news-ingest with five bad fields (`source_url` `ftp://x`, `published_at` without offset, `category` `Stocks`, `content` `<p> </p>`, `featured` `"true"`):
+
+```
+{"detail":[{"loc":["body","source_url"],"msg":"Value error, source_url must be a valid HTTP or HTTPS URL","type":"value_error"},{"loc":["body","published_at"],"msg":"Input should have timezone info","type":"timezone_aware"},{"loc":["body","category"],"msg":"Input should be 'ดอกเบี้ยโลก', 'พลังงาน', 'หุ้นไทย', 'เทคโนโลยี' or 'ตลาดโลก'","type":"literal_error"},{"loc":["body","content"],"msg":"Value error, content has no text once HTML is removed","type":"value_error"},{"loc":["body","featured"],"msg":"Input should be a valid boolean","type":"bool_type"}]}
+```
+
+ai-analysis with list-element errors (`"affected_sectors":["Banking",42,null]`, `"affected_stocks":"KBANK"`, `"sentiment":"positive"`, `"analysis_at":"2026-12-06"`):
+
+```
+{"detail":[{"loc":["body","affected_sectors",1],"msg":"Input should be a valid string","type":"string_type"},{"loc":["body","affected_sectors",2],"msg":"Input should be a valid string","type":"string_type"},{"loc":["body","affected_stocks"],"msg":"Input should be a valid list","type":"list_type"},{"loc":["body","sentiment"],"msg":"Input should be 'bullish', 'bearish' or 'neutral'","type":"literal_error"},{"loc":["body","analysis_at"],"msg":"Input should be a valid datetime","type":"datetime_from_date_parsing"}]}
+```
+
+`["body","affected_sectors",1]` is the second element (`42`): element 0 (`"Banking"`) is fine. Shorten long bodies with `jq -c '.detail[] | {loc, msg}'`.
+
+| `loc` / `type` (real) | Meaning | Fix |
+|---|---|---|
+| `["body"]`, `json_invalid` (`JSON decode error`) | not valid JSON (cut off, a trailing comma, shell quoting broke it) | check the body with `jq . payload.json` |
+| `["body"]`, `model_attributes_type` | valid JSON but not an object (e.g. `[1,2]`) | send one object |
+| `["body","<field>"]`, `missing` | field absent (`{}` lists every required field) | add it |
+| `…,"published_at"]` / `…,"analysis_at"]`, `timezone_aware` | date-time without offset (`2026-12-06T09:00:00`) | add `+07:00` or `Z` |
+| `…,"analysis_at"]`, `datetime_from_date_parsing` | not a date-time (`2026-12-06`) | full RFC 3339 |
+| `…,"category"]`, `literal_error` | not one of the five Thai category names | copy the name from `GET /news/categories` |
+| `…,"content"]`, `value_error` "no text once HTML is removed" | only markup or white space | send real text (D-224) |
+| `…,"affected_sectors"]`, `too_long` ("at most 3 items … not 4"); `affected_stocks` at most 5 | list too long (a v2 rule, D-047) | shorten the list |
+| `…,"featured"]`, `bool_type` | `"true"` or `1` instead of `true` | a JSON boolean |
+
+An explicit `0001-01-01T00:00:00Z` is reported as `missing`, not accepted (DW-69; no real caller sends year 1). **Not verified by a run:** the NUL-character rule (`must not contain a NUL character`, `value_error`) — it is in `domain/article.go` and `analysis.go` and covered by their tests.
+
+##### An unexpected `duplicate`
+
+- **Symptom:** you sent a new article and got `"status":"duplicate"` with an `event_id` you do not recognise; the article is not added and nothing was updated.
+- **Diagnosis:** the INFO line names the key that matched (`news ingest duplicate: source_url` or `… content_hash`), and its `news_id` is the article that was already there. Then:
+  - `source_url` → an article with **exactly** this URL exists ([find by URL](#sql-for-webhooks)). Usually the same story sent twice, or a feed that reuses one URL for updates (the second version is dropped: the ingest never updates).
+  - `content_hash` → another article (any URL) has the same **normalised** text. Compute the hash of your content with the [Go helper](#sql-for-webhooks) and look it up; then compare the two `normalised` strings. Typical causes: the same story syndicated under two URLs (correct); boilerplate content ("Read the full story at …") shared by many articles; text that only differs in markup, case or spacing (by design). Known gaps of the normaliser (DW-65, Epic 5): text with `<` directly before a letter is read as a tag and dropped — real: `SET<b and x>3 rose` and `SET 3 rose` both normalise to `"set 3 rose"` and get the same hash `ff6fa160…`; the inner text of `<noscript>`, `<iframe>`, `<textarea>`, `<title>` etc. is kept as literal text.
+  - **No** duplicate when you expected one: a URL that differs in scheme, trailing slash or query string is a different URL, and different text is a different hash.
+- **Fix:** nothing to fix if the match is right. To replace a stored article, delete it and send it again: `DELETE FROM news_items WHERE id = '<id>'`. **Destructive and not undoable:** `ON DELETE CASCADE` also deletes the article's analysis and removes it from every theme (`theme_articles`), so it disappears from Trends too. Run the `SELECT` by id first, check you have the right row, and never run it against production (Neon) without a backup of the row. For boilerplate content, send the real article text.
+
+##### Body over 1 MiB → 413
+
+- **Symptom:** `HTTP/1.1 413 Request Entity Too Large`, body `{"detail":"Request Entity Too Large"}`, header `Connection: close`; only the access line in the log (`"status":413`). Real, with a 1 048 770-byte JSON body (content of 1 MiB), once with `Content-Length` (`big-declared`) and once sent chunked (`-H 'Transfer-Encoding: chunked'`, `big-chunked`): both 413.
+- **Diagnosis:** the limit is the **whole body**, 1 MiB = 1 048 576 bytes (`maxBodyBytes`), not the `content` field. A declared `Content-Length` over the limit is refused before reading; a chunked body is read up to the limit and then refused (D-227). The connection is closed because the rest of the body is not read. Without a valid token the answer is 401, not 413 (the guard runs first).
+- **Fix:** no news article needs 1 MiB; strip embedded images/base64 or page chrome from `content` and send the article text.
+
+##### Body read errors and 499
+
+The handler reads the body only after the guard. If reading fails for another reason than the size, it answers through the same path as a failed database call (DW-67 a): **499 and INFO `request cancelled`** if the request context was cancelled, otherwise **500 and ERROR `news ingest read failed`** (`analysis attach read failed`). Real, with a raw socket that sent the headers with `Content-Length: 100` and only 13 bytes of body:
+
+```
+{"time":"2026-12-06T02:23:13.479981Z","level":"INFO","msg":"request cancelled","request_id":"partial-close","err":"unexpected EOF"}
+{"time":"2026-12-06T02:23:13.480242Z","level":"INFO","msg":"http request","request_id":"partial-close","method":"POST","path":"/webhooks/news-ingest","status":499,"duration_ms":510}
+{"time":"2026-12-06T02:23:29.531828Z","level":"INFO","msg":"request cancelled","request_id":"partial-stall","err":"read tcp 127.0.0.1:8765->127.0.0.1:56069: i/o timeout"}
+{"time":"2026-12-06T02:23:29.531904Z","level":"INFO","msg":"http request","request_id":"partial-stall","method":"POST","path":"/webhooks/news-ingest","status":499,"duration_ms":15002}
+```
+
+- `partial-close`: the client closed the connection mid-body → `unexpected EOF`, 499.
+- `partial-stall`: the client kept the connection open and sent nothing more → after the server's **15 s** `ReadTimeout` (`internal/httpapi/server.go`) the read failed with `i/o timeout`, also 499. net/http cancels the request context when a read on the connection fails, so both were classified as "client went away". Unlike a real disconnect, the stalled client **did receive** the answer: `HTTP/1.1 499 status code 499` with an empty body (DW-70).
+- The ERROR `… read failed` + 500 path was **not reproduced**: with net/http, every read error seen here also cancelled the context. Treat such a line, if it ever appears, as a broken or very slow uploader, not a server fault.
+- **Fix:** none on the server; the caller must send the whole body within 15 s. A `duration_ms` near 15000 with 499 on a webhook means a stalled upload.
+
+##### 500 `{"detail":"Internal Server Error"}`
+
+- **Symptom:** 500 with ERROR `news ingest failed` or `analysis attach failed`. Real (a psql session held `LOCK TABLE news_items IN ACCESS EXCLUSIVE MODE` and the waiting lookup was ended with `pg_cancel_backend`):
+
+```
+{"time":"2026-12-06T02:25:56.295251Z","level":"ERROR","msg":"news ingest failed","request_id":"ingest-cancelled-by-dba","err":"service: ingest: store: news by source_url: ERROR: canceling statement due to user request (SQLSTATE 57014)"}
+{"time":"2026-12-06T02:25:56.295312Z","level":"INFO","msg":"http request","request_id":"ingest-cancelled-by-dba","method":"POST","path":"/webhooks/news-ingest","status":500,"duration_ms":1107}
+```
+
+- **Diagnosis:** read `err` outside-in as in [Epic 2](#how-a-read-request-flows-handler--service--store--sql). The store prefix names the query (all from the code):
+
+| Prefix in `err` | Store method → sqlc query |
+|---|---|
+| `store: news by source_url:` | `NewsIDBySourceURL` |
+| `store: news by content_hash:` | `NewsIDByContentHash` |
+| `store: insert news <id>:` | `InsertNews` |
+| `service: ingest: insert conflicted but no matching row: conflict` | the insert lost to a concurrent ingest, and the re-read found no matching row (should not happen; **Not verified**) |
+| `store: lock news for analysis:` | `LockNewsForAnalysis` |
+| `store: news has analysis:` | `NewsHasAnalysis` |
+| `store: upsert webhook analysis <id>:` | `UpsertWebhookAnalysis` |
+| `store: begin:` / `store: commit:` | the transaction itself (`store.WithTx`) |
+
+  A database that is down gives `failed to connect to …` after the prefix, as on the read path ([database down](#the-database-is-down-or-unreachable)). A 500 is **retry-safe** for both webhooks: the transaction rolled back, an ingest retry is deduplicated, an attach retry replaces the analysis.
+- **Fix:** as for the cause (database, lock, query); then send the call again.
+
+#### Clean up after a test
+
+The test articles of this chapter used URLs under `https://example.test/dbg34/`. Remove them (their analyses go with them):
+
+```bash
+docker compose exec -T db psql -U ask -d ask <<'SQL'
+BEGIN;
+SELECT n.id, n.source_url, a.source AS analysis_source
+FROM news_items n LEFT JOIN ai_analyses a ON a.news_id = n.id
+WHERE n.source_url LIKE 'https://example.test/dbg34/%';
+DELETE FROM news_items WHERE source_url LIKE 'https://example.test/dbg34/%';
+COMMIT;
+SQL
+```
+```
+BEGIN
+                  id                  |                  source_url                  | analysis_source
+--------------------------------------+----------------------------------------------+-----------------
+ faf918c8-d4df-44a0-8e17-4a0682426975 | https://example.test/dbg34/set-closes-higher | webhook
+ 7ab631e5-6d5d-428d-bf92-ea68ffe068a6 | https://example.test/dbg34/lock-demo         | webhook
+(2 rows)
+
+DELETE 2
+COMMIT
+```
+
+Afterwards `SELECT count(*) FROM ai_analyses WHERE news_id NOT LIKE 'news-%'` returned `0`: the analyses were deleted by the cascade. Use your own URL prefix for test data so that one `LIKE` finds all of it; never run this kind of delete against production without the `SELECT` first.
+
+<!-- Next chapter: Epic 4 — written in the last story of Epic 4 (D-031). -->
