@@ -2,7 +2,7 @@
 
 This guide is for debugging `backend-go/` on your own. It assumes you know Java and Spring well and are new to Go. Sections 1–6 cover the basics that do not change. Section 7 has one chapter per v2 epic. The last story of each epic adds its chapter (D-031).
 
-**How this guide was checked.** Every command, log line and error message below was produced by running it on 2026-12-05 (Go 1.27.4, macOS on Apple silicon, Delve 1.27.2) and pasted from the real output. Timestamps, generated request ids, temporary paths and memory addresses change on every run. Long local paths are shortened: `$GOROOT/src/` stands for the Go standard library, `$GOMODCACHE/` for the module cache, and `backend-go/…` for this repository; the local user name is replaced by `<user>`. Anything that could not be run is marked **Not verified**.
+**How this guide was checked.** Every command, log line and error message below was produced by running it on 2026-12-05 (sections 1–6 and Epic 1) or 2026-12-06 (the Epic 2 chapter, against the `postgres:18` compose database; the few earlier runs it quotes from Stories 2.1–2.6 are labelled with their date where they appear) with Go 1.27.4 on macOS on Apple silicon and Delve 1.27.2, and pasted from the real output. Timestamps, generated request ids, temporary paths and memory addresses change on every run. Long local paths are shortened: `$GOROOT/src/` stands for the Go standard library, `$GOMODCACHE/` for the module cache, and `backend-go/…` for this repository; the local user name is replaced by `<user>`. Anything that could not be run is marked **Not verified**.
 
 All commands run from `backend-go/` unless a step says otherwise.
 
@@ -16,6 +16,7 @@ All commands run from `backend-go/` unless a step says otherwise.
 6. [Go-vs-Java gotchas](#6-go-vs-java-gotchas)
 7. [Epic chapters](#7-epic-chapters)
    - [Epic 1 — Go service foundation](#epic-1--go-service-foundation)
+   - [Epic 2 — Read path and database](#epic-2--read-path-and-database)
 
 ---
 
@@ -25,20 +26,29 @@ All commands run from `backend-go/` unless a step says otherwise.
 
 ```bash
 cd backend-go
-cp .env.example .env      # once; .env is git-ignored
+docker compose up -d --wait db   # local PostgreSQL 18 on localhost:55432; returns once it accepts connections
+cp .env.example .env             # once; .env is git-ignored
 make run
 ```
 
 `make run` loads `.env` (if it exists) and then runs `go run ./cmd/ask`. *Java comparison:* it is like `mvn spring-boot:run` with a profile file, except the settings come only from environment variables.
 
-The server writes these two lines and waits for requests:
+The server writes these lines and waits for requests. Migrations run before the server listens; `applied` is the number of migrations that were pending (5 on a fresh database since Story 2.6, 0 afterwards). `demo data seeded` appears only with `SEED_DEMO_DATA=true` (`.env.example` sets it), after the migrations and before listening (recorded from two real runs of the built binary with `PORT=8767` on an empty database, Story 2.6 — the first without the seed, the second with it):
 
 ```
-{"time":"2026-12-05T07:31:27.209319Z","level":"INFO","msg":"service configured","port":8000,"log_level":"info"}
-{"time":"2026-12-05T07:31:27.210222Z","level":"INFO","msg":"http server started","addr":"[::]:8000"}
+{"time":"2026-12-05T13:13:40.373623Z","level":"INFO","msg":"service configured","port":8767,"log_level":"info"}
+{"time":"2026-12-05T13:13:40.402767Z","level":"INFO","msg":"migrations applied","applied":5,"db_version":5}
+{"time":"2026-12-05T13:13:40.403051Z","level":"INFO","msg":"http server started","addr":"[::]:8767"}
+…
+{"time":"2026-12-05T13:13:49.33957Z","level":"INFO","msg":"service configured","port":8767,"log_level":"info"}
+{"time":"2026-12-05T13:13:49.34563Z","level":"INFO","msg":"migrations applied","applied":0,"db_version":5}
+{"time":"2026-12-05T13:13:49.353852Z","level":"INFO","msg":"demo data seeded"}
+{"time":"2026-12-05T13:13:49.354048Z","level":"INFO","msg":"http server started","addr":"[::]:8767"}
 ```
 
-`[::]:8000` means "port 8000 on every network interface, IPv4 and IPv6".
+What the database, the migrations and the demo seed do, and what to check when a page is empty, is in the [Epic 2 chapter](#epic-2--read-path-and-database).
+
+`[::]:8767` means "port 8767 on every network interface, IPv4 and IPv6" (with the default `PORT`, `[::]:8000`).
 
 Check it from a second terminal:
 
@@ -79,38 +89,46 @@ A second Ctrl-C during those 20 seconds kills the process immediately. If reques
 | `PORT` | `8000` | an integer from 1 to 65535 |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` (any letter case) |
 | `ALLOWED_ORIGINS` | `http://localhost:3000` | comma-separated origins, each exactly `http(s)://host[:port]`: no path, no trailing slash, no `*`, no default port (`:80` for http, `:443` for https) |
+| `DATABASE_URL` | **required** | PostgreSQL URL of the app pool (Neon: pooled endpoint). `.env.example` points at the compose database `ask` on port 55432 |
+| `DATABASE_URL_DIRECT` | **required** | PostgreSQL URL used only by migrations (Neon: unpooled endpoint). Locally the same as `DATABASE_URL` |
+| `MIGRATE_ON_START` | `true` | `true` or `false` (any letter case) |
+| `NEWS_RETENTION_DAYS` | `7` | an integer from 1 to 3650 (days of 24 h that `GET /news/` looks back) |
+| `SEED_DEMO_DATA` | `false` | `true` or `false` (any letter case); `true` writes the demo articles at every start |
 
-An unset or empty variable uses the default. An invalid value stops the process at boot with one line that names the variable (see [config errors](#config-errors-at-boot)). Later epics add more variables (database, Claude, tokens); their rows go into this table.
+An unset or empty variable uses the default; a missing required variable stops the process (`config: DATABASE_URL: required, not set`). An invalid value stops the process at boot with one line that names the variable (see [config errors](#config-errors-at-boot)); for the database URLs the value itself is never printed. Later epics add more variables (Claude, tokens); their rows go into this table.
 
 ### How `.env` is loaded
 
-`make run` runs `set -a; if [ -f .env ]; then . ./.env || exit 1; fi; set +a; go run ./cmd/ask` (see `Makefile`). This means:
+`make run` runs `set -a; if [ -f .env ]; then set -e; . ./.env; set +e; fi; set +a; go run ./cmd/ask` (see `LOAD_ENV` in the `Makefile`; `make migrate` and `make migrate-status` load `.env` the same way). This means:
 
 - `.env` is read as a **shell script**. Its values replace variables with the same name that are already set in your shell.
 - Write plain `NAME=value` lines. Put quotes around a value that contains spaces.
-- A line with a shell **syntax error** stops `make run` before Go starts. A line that the shell runs as a command (for example a value with an unquoted space) prints an error, but it stops `make run` only when it is the **last** line of `.env`. Anywhere else, Go starts anyway and that variable is simply unset, so the default is used. Treat any `./.env: line N:` message as a bug in `.env`, even if the server starts. Two real examples (both with the bad line last):
+- **Any** line that fails stops `make run` before Go starts, wherever it is in the file (`set -e`, since Story 2.1): a shell syntax error, or a line the shell runs as a command (for example a value with an unquoted space). Two real examples:
 
 ```
-# .env line 2: ALLOWED_ORIGINS=http://a.test http://b.test   (space, no quotes)
-./.env: line 2: http://b.test: No such file or directory
+# .env line 1 of 2: ALLOWED_ORIGINS=http://a.test http://b.test   (space, no quotes)
+./.env: line 1: http://b.test: No such file or directory
 make: *** [run] Error 1
 ```
 
 ```
 # .env line 2: this is not shell (
 ./.env: line 2: syntax error near unexpected token `('
-./.env: line 2: `this is not shell ('
-make: *** [run] Error 1
+make: *** [run] Error 2
 ```
 
-**A variable in front of `make run` does not override `.env`.** `.env.example` sets all three Epic 1 variables, so after `cp .env.example .env`, `PORT=8001 make run` still starts on 8000. To change a value, edit `.env`. For a one-off run, bypass `.env` with `env PORT=8001 go run ./cmd/ask` (then every other variable comes from your shell or the defaults).
+**A variable in front of `make run` does not override `.env`.** `.env.example` sets all eight variables (`PORT`, `LOG_LEVEL`, `ALLOWED_ORIGINS`, `DATABASE_URL`, `DATABASE_URL_DIRECT`, `MIGRATE_ON_START`, `NEWS_RETENTION_DAYS`, `SEED_DEMO_DATA`), so after `cp .env.example .env`, `PORT=8001 make run` still starts on 8000. To change a value, edit `.env`. For a one-off run, load `.env` yourself and put the override on the `go run` line: `(set -a; . ./.env; set +a; PORT=8001 go run ./cmd/ask)` (checked: `"port":8001`).
 
 ### Without `make`
 
 ```bash
-go run ./cmd/ask                       # does NOT read .env
+go run ./cmd/ask                       # does NOT read .env: the URLs must be set in your shell
 go build -o /tmp/ask ./cmd/ask && /tmp/ask
+go run ./cmd/ask migrate up            # only the migrations, then exit (same as make migrate, without .env)
+go run ./cmd/ask migrate status
 ```
+
+Without `.env` and with nothing exported in the shell, the service stops at once: `{"level":"ERROR","msg":"service failed","err":"config: DATABASE_URL: required, not set"}`.
 
 When `go run` fails, it adds its own line `exit status 1`, and `make` adds `make: *** [run] Error 1` (exit code 2). These two lines come from the tools, not from the service.
 
@@ -138,6 +156,7 @@ Standard keys (defined once in `internal/logx/logx.go`; always use the constants
 | `err` | Epic 1 | error text |
 | `stack` | Epic 1 | goroutine stack, only on `panic recovered` |
 | `port`, `log_level`, `addr` | Epic 1 | boot lines only |
+| `applied`, `db_version`, `migration`, `state`, `pending` | Epic 2 | migration lines at boot and from `ask migrate up` / `status` ([Epic 2 chapter](#migrations)) |
 | `job_id`, `job_kind`, `lane`, `attempt`, `outcome`, `schedule` | Epic 4 (job queue) | one background job |
 | `news_id`, `source` | Epic 5 (pipeline) | one news article as it moves through ingest → analysis |
 | `model`, `input_tokens`, `output_tokens`, `cost_usd` | Epic 6 (Claude) | one Claude call |
@@ -146,7 +165,7 @@ Standard keys (defined once in `internal/logx/logx.go`; always use the constants
 
 ### Levels
 
-`LOG_LEVEL` is the minimum level written. At `warn`, a normal start and a healthy request write **nothing** (checked: `LOG_LEVEL=warn make run` with no `.env`, one request, stop → empty output; with a `.env` that sets `LOG_LEVEL`, change it there instead). Use `info` (the default) while debugging, or `debug` for internals once later epics add DEBUG lines.
+`LOG_LEVEL` is the minimum level written. At `warn`, a normal start and a healthy request write **nothing** (checked: `LOG_LEVEL=warn` in `.env`, `make run`, one request, stop → empty output; a `LOG_LEVEL=warn make run` prefix loses to the `LOG_LEVEL` line in `.env`). Use `info` (the default) while debugging, or `debug` for internals once later epics add DEBUG lines.
 
 ### Filtering with `jq`
 
@@ -180,6 +199,8 @@ jq -c 'select(.status >= 400) | {time, request_id, method, path, status}' /tmp/a
 {"time":"2026-12-05T07:31:27.755345Z","request_id":"60234ae5-d6a9-4130-bb74-6ca58350a363","method":"POST","path":"/health","status":405}
 {"time":"2026-12-05T07:31:27.761335Z","request_id":"6a46238a-9d60-4d5d-b289-a38ee3e42d47","method":"GET","path":"//health","status":404}
 ```
+
+A status of **499** means the client gave up before a database-backed answer was ready; see [the read path's log lines](#log-lines-of-ready-and-the-read-endpoints) in the Epic 2 chapter.
 
 ```bash
 # A readable table: time, level, message, request id, path, status
@@ -426,6 +447,10 @@ test -z "$(gofmt -l .)" && go vet ./... && make lint && go test -race -count=1 .
 
 *Java comparison:* `-run` is Maven's `-Dtest=Class#method`, and the package plays the role of the test class.
 
+### Parity tests
+
+The parity tests (`TestContractParity`, `TestContractParityWithDatabase`) compare v2 with the recorded v1 responses. How they work and how to read a failure is in the Epic 2 chapter, [Parity tests: reading a failure](#parity-tests-reading-a-failure).
+
 ### Build tags
 
 Some test files compile only with a tag. The Story 1.4 spike starts with `//go:build spike`. Without `-tags spike`, Go sees no files in that package:
@@ -438,7 +463,19 @@ FAIL	github.com/Suthidakhr/ASK/backend-go/internal/ai [setup failed]
 FAIL
 ```
 
-From Epic 2, integration tests use `-tags integration`.
+From Epic 2, integration tests use `-tags integration` and need PostgreSQL (`docker compose up -d --wait db`) plus `TEST_DATABASE_URL`. `make test-integration` sets it to the compose test database and runs everything one package at a time; for one test:
+
+```bash
+TEST_DATABASE_URL='postgres://ask:ask@localhost:55432/ask_test?sslmode=disable' \
+  go test -tags integration -count=1 ./internal/store -run TestWithTx -v
+```
+
+Without `TEST_DATABASE_URL`, an integration test fails instead of skipping, so a missing database is never mistaken for a pass:
+
+```
+--- FAIL: TestWithTxRollsBackOnError (0.00s)
+    tx_test.go:68: TEST_DATABASE_URL is not set; run `make test-integration` (see README)
+```
 
 ### Debug one test with Delve
 
@@ -471,7 +508,7 @@ Breakpoint 1 set at 0x103064560 for github.com/Suthidakhr/ASK/backend-go/interna
    at $GOROOT/src/testing/testing.go:2195
 ```
 
-Later packages work the same way, for example `dlv test ./internal/service -- -test.run TestIngest` once `internal/service` exists (a later epic).
+Other packages work the same way, for example `dlv test ./internal/service -- -test.run 'TestBriefTodayIsTheBangkokDate/2026-06-21T18:30:00Z'` with `break service.bangkokDate` (session in the [Epic 2 chapter](#how-a-read-request-flows-handler--service--store--sql)).
 
 ---
 
@@ -660,7 +697,7 @@ One chapter per v2 epic, written in the last story of that epic. Each chapter co
 | `internal/config` | reads and checks `PORT`, `LOG_LEVEL`, `ALLOWED_ORIGINS`; redacts secret-looking names when printed |
 | `internal/logx` | the JSON logger, the standard log keys, logger-in-context (`With`, `From`) |
 | `internal/httpapi` | routes (`GET /`, `GET /health`), middleware, JSON responses, server timeouts, graceful shutdown |
-| `internal/clock` | injectable `Clock` and `clock.Bangkok` (not used by the server yet) |
+| `internal/clock` | injectable `Clock` and `clock.Bangkok` (not used by the server until Epic 2) |
 | `internal/ai` | only the Story 1.4 spike test (`-tags spike`) |
 | `scripts/`, `testdata/contract/` | the Story 1.5 v1 fixture recorder and its 49 recorded responses |
 
@@ -684,7 +721,7 @@ limitBody     caps any request body at 1 MiB
   ▼
 router        unclean path (//health, /a/../health) → 404 JSON; unknown path → 404 JSON; wrong method → 405 JSON + Allow
   ▼
-ServeMux → handleRoot (GET /) or handleHealth (GET /health) → writeJSON
+ServeMux → handleRoot (GET /), handleHealth (GET /health) or redirectTo (GET /health/ → 307 /health) → writeJSON
 ```
 
 *Java comparisons:* the chain is a servlet `Filter` chain (`chain()` is the `FilterRegistrationBean` order), and `mux.HandleFunc("GET /health", …)` is `@GetMapping("/health")`. `recoverPanic` is a catch-all `@ControllerAdvice` for `RuntimeException`.
@@ -738,6 +775,7 @@ All Epic 1 lines:
 | `service configured` | INFO | config loaded | `port`, `log_level` |
 | `http server started` | INFO | listening | `addr` |
 | `http request` | INFO | after every request | `request_id`, `method`, `path`, `status`, `duration_ms` |
+| `response encode failed` | ERROR | a response value could not be JSON-encoded (e.g. NaN); the client got the generic 500 (Story 2.2, DW-5) | `request_id`, `err` |
 | `panic recovered` | ERROR | a handler panicked | `request_id`, `err`, `stack` |
 | `shutting down` | INFO | SIGINT/SIGTERM received | — |
 | `server stopped` | INFO | clean stop, exit 0 | — |
@@ -766,9 +804,9 @@ import (
 
 type article struct{ Title string }
 
-func handleBoom(w http.ResponseWriter, _ *http.Request) {
+func handleBoom(w http.ResponseWriter, r *http.Request) {
 	var a *article // nil pointer
-	writeJSON(w, http.StatusOK, a.Title)
+	writeJSON(w, r, http.StatusOK, a.Title)
 }
 
 func TestScratchPanic(t *testing.T) {
@@ -972,6 +1010,8 @@ exit status 1
 make: *** [run] Error 1
 ```
 
+(Recorded in Epic 1. Since Story 2.1 a `migrations applied` line appears between the two lines, because migrations run before the port is opened.)
+
 Diagnose and fix:
 
 ```bash
@@ -982,15 +1022,14 @@ COMMAND   PID             USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME
 ask     66282 <user>              5u  IPv6 0xf311c3f0ed37cfeb      0t0  TCP *:8000 (LISTEN)
 ```
 
-Stop that process (`kill <PID>`; for our server this is a graceful stop), or use another port: change `PORT` in `.env`, or run `env PORT=8001 go run ./cmd/ask` (a `PORT=8001 make run` prefix does **not** win over `.env`). The v1 Python backend also uses 8000, so check whether `uvicorn` is still running. One macOS detail seen during this check: a program listening **only on IPv4** with `SO_REUSEADDR` (a small Python test listener) did **not** stop our server from starting on `[::]:8000`. **Not verified:** which of the two then answers `localhost:8000`. Use `lsof` to see every listener.
+Stop that process (`kill <PID>`; for our server this is a graceful stop), or use another port: change `PORT` in `.env`, or run `(set -a; . ./.env; set +a; PORT=8001 go run ./cmd/ask)` (a `PORT=8001 make run` prefix does **not** win over `.env`). The v1 Python backend also uses 8000, so check whether `uvicorn` is still running. One macOS detail seen during this check: a program listening **only on IPv4** with `SO_REUSEADDR` (a small Python test listener) did **not** stop our server from starting on `[::]:8000`. **Not verified:** which of the two then answers `localhost:8000`. Use `lsof` to see every listener.
 
 **Missing tzdata: why it cannot happen.** `internal/clock` loads `Asia/Bangkok` once at start-up and panics if the zone is missing. A small Docker image with no `/usr/share/zoneinfo` (the distroless image in Epic 8) would normally hit this. It cannot happen here because `clock.go` imports `_ "time/tzdata"`, which builds a copy of the zone database into every binary that imports the package. Go uses it whenever the OS has no zone files. A test (`TestClockEmbedsTZData` in `internal/clock/clock_test.go`) fails if someone removes that import.
 
-- Today `cmd/ask` does **not** import `internal/clock`, because no Epic 1 code needs Bangkok time. So the server binary currently neither loads a zone nor contains the zone database. Both arrive automatically with the first story that wires `internal/clock` into the server (the first one that needs Bangkok dates). Check what the binary contains with:
+- At the end of Epic 1, `cmd/ask` did not import `internal/clock` yet, so the server binary had no zone database. Since Epic 2 (the daily brief's Bangkok date, Story 2.4) it does. Check what the binary contains with (re-checked 2026-12-06):
 
 ```bash
-go list -deps ./cmd/ask | grep time/tzdata        # empty today
-go list -deps ./internal/clock | grep time/tzdata # time/tzdata
+go list -deps ./cmd/ask | grep time/tzdata        # time/tzdata (it was empty at the end of Epic 1)
 ```
 
 - If you ever see `panic: clock: load location Asia/Bangkok: unknown time zone Asia/Bangkok`, the import was removed or the zone name was mistyped. Go's own error text for an unknown zone is `unknown time zone <name>` (checked with a scratch program and a misspelled name).
@@ -1003,4 +1042,935 @@ go list -deps ./internal/clock | grep time/tzdata # time/tzdata
 
 **A test passes locally but fails in CI.** Run what CI runs: `go test -race -count=1 ./...` (CI never uses cached results). Also run `test -z "$(gofmt -l .)"`, because `gofmt -l` lists unformatted files but still exits 0.
 
-<!-- Next chapter: Epic 2 — written in the last story of Epic 2 (D-031). -->
+### Epic 2 — Read path and database
+
+Epic 2 put every page the frontend reads on PostgreSQL. This chapter is the one to open when **"the page shows nothing"**: start at [Triage: a page shows nothing](#triage-a-page-shows-nothing), then follow the links.
+
+All runs below used the compose database (`docker compose up -d --wait db`, host port **55432**) and the server started with environment variables only, the same values as `.env.example` (`SEED_DEMO_DATA=true`). Timestamps, request ids and process ids change on every run; readable ids such as `down-ready` or `slow-2` were sent by the client with `curl -H 'X-Request-ID: …'`, which the service keeps instead of generating one. The dev database had five demo articles, one article without analysis and three hand-made themes added with the SQL in [Inspecting the data with psql](#inspecting-the-data-with-psql).
+
+**What exists after Epic 2** (new since Epic 1):
+
+| Package / file | Role |
+|---|---|
+| `internal/domain` | plain types (`NewsItem`, `DailyBrief`, `Theme`, …), the catalogue (categories, sentiments), `Timestamp`/`Date` with the pinned wire format, `ErrNotFound`, `ValidationError`. Imports nothing internal |
+| `internal/service` | the rules: retention window (`news.go`), Bangkok "today" and the fallback (`brief.go`), the 48 h theme rule (`themes.go`), the market clock fields (`market.go`). Reads the clock once per call |
+| `internal/store` | everything PostgreSQL: the pool (`store.go`), `WithTx`/`AfterCommit` (`tx.go`), migrations (`migrate.go`, `migrations/*.sql`), the demo seed (`seed.go`), one file per table group (`news.go`, `brief.go`, `themes.go`, `market.go`) |
+| `internal/store/queries/*.sql` → `internal/store/sqlc/` | the SQL, and the Go code `sqlc` generates from it (`make generate`; never edit `sqlc/` by hand) |
+| `internal/httpapi` | new handlers (`news.go`, `brief.go`, `trends.go`, `market.go`), the DTOs (`dto.go`), `/ready` (`health.go`), the parity tests (`contract_*test.go`) |
+| `internal/market` | the market-data `Provider` interface and its `none` stub; nothing calls it yet (D-052) |
+| `docker-compose.yml` | local PostgreSQL 18: databases `ask` (dev) and `ask_test` (integration tests) |
+
+#### Start the database and the server
+
+```bash
+cd backend-go
+docker compose up -d --wait db
+```
+```
+ Container backend-go-db-1 Started
+ Container backend-go-db-1 Waiting
+ Container backend-go-db-1 Healthy
+```
+
+The database listens on `localhost:55432`, never 5432, so it cannot collide with a PostgreSQL already installed on the machine. `docker compose down` keeps the data (volume `ask-pgdata`); `docker compose down -v` deletes it, including `ask_test`.
+
+`main` (`cmd/ask/main.go`, function `serve`) starts in this order. Each step must succeed before the next one runs:
+
+```
+config → logger → migrations (DATABASE_URL_DIRECT) → pool (DATABASE_URL) → demo seed (SEED_DEMO_DATA=true only) → services → listen
+```
+
+So a migration problem stops the process **before** the port opens (`service failed`, exit 1), and a database that is down at boot is found by the migration step (with `MIGRATE_ON_START=false`: by the seed, or, with the seed off too, only by the first request — see [database down](#the-database-is-down-or-unreachable)). With `MIGRATE_ON_START=false` the line `migrations applied` becomes `migrations skipped`. Real boot with migrations skipped and the seed on:
+
+```
+{"time":"2026-12-06T00:13:33.924198Z","level":"INFO","msg":"service configured","port":8000,"log_level":"info"}
+{"time":"2026-12-06T00:13:33.924271Z","level":"INFO","msg":"migrations skipped"}
+{"time":"2026-12-06T00:13:33.939517Z","level":"INFO","msg":"demo data seeded"}
+{"time":"2026-12-06T00:13:33.939821Z","level":"INFO","msg":"http server started","addr":"[::]:8000"}
+```
+
+(The boot with migrations is in [section 1](#start-the-server).)
+
+**The pool is lazy.** `store.Open` builds the connection pool but connects to nothing (`MinConns=0`); the first query does. Limits (`internal/store/store.go`), chosen for the Neon free tier: at most **4** connections, an idle connection is closed after 1 minute, a new connection may take **10 s** (a Neon database that was asleep needs a few seconds to wake up), and no server-side prepared statements (`QueryExecModeExec`, safe behind Neon's pooler, D-100). *Java comparison:* this is HikariCP with `maximumPoolSize=4`, `minimumIdle=0`, `idleTimeout=60s`; but the 10 s limits only *opening* a new connection, unlike Hikari's `connectionTimeout` — there is no limit on waiting for a free one, so a request waits as long as its context allows (see [Pool exhausted](#pool-exhausted-slow-or-stuck-queries)).
+
+**`/health` vs `/ready`.**
+
+| | `GET /health` | `GET /ready` |
+|---|---|---|
+| What it checks | nothing: the process answers | the database: `SELECT 1` (`queries/health.sql` `Ping`) with a **3 s** deadline |
+| Healthy | 200 `{"status":"healthy"}` | 200 `{"status":"ready","ai":"disabled"}` (`ai` stays `"disabled"` until Epic 6) |
+| Unhealthy | (the process is gone: no answer) | 503 `{"status":"unavailable"}` + WARN `ready check failed` |
+| Use it for | the host's liveness check | your own check that the database is reachable |
+
+`/health` never touches the database on purpose: on Neon, a check every few seconds that runs a query would keep the database awake all day and use up the free compute hours. So `/ready` must **not** be the hosting platform's health check (DW-27, decided in Epic 8). *Java comparison:* the Spring Boot Actuator `liveness` and `readiness` groups, except that here readiness is only for people.
+
+#### How a read request flows: handler → service → store → SQL
+
+Every read endpoint has the same four layers. `GET /news/` as the example:
+
+```
+httpapi  handleListNews       (news.go)     parse ?category=&limit= → 422 on bad input; map domain → DTO; write JSON
+  ▼
+service  (*News).List         (service/news.go)   the rule: since = now − NEWS_RETENTION_DAYS × 24 h
+  ▼
+store    (*Store).ListNews    (store/news.go)     build sqlc params; convert rows → domain.NewsItem
+  ▼
+sqlc     (*Queries).ListNews  (store/sqlc/news.sql.go, generated)   runs the SQL below
+  ▼
+SQL      -- name: ListNews :many   (store/queries/news.sql)
+```
+
+*Java comparison:* `@RestController` → `@Service` → `@Repository`, where the repository is generated from SQL by `sqlc` instead of from method names by Spring Data. `httpapi` never imports `store`: each handler depends on a small interface (`NewsReader`) that the service satisfies, like injecting an interface rather than the implementation class.
+
+**Finding the query from an error.** Each layer wraps the error with its own prefix (`fmt.Errorf("…: %w", err)`), so the text reads outside-in, like a Java `Caused by:` chain on one line. A real line with the database stopped:
+
+```
+"msg":"list news failed","err":"service: list news: store: list news: failed to connect to `user=ask database=ask`: …"
+```
+
+(trimmed; the full line is under [The database is down or unreachable](#the-database-is-down-or-unreachable))
+
+Read it left to right:
+
+1. `msg` `list news failed` → the handler (`grep -rn '"list news failed"' internal/httpapi` → `news.go`).
+2. `service: list news` → `service.(*News).List`.
+3. `store: list news` → `store.(*Store).ListNews`, which calls the sqlc query `-- name: ListNews` in `internal/store/queries/news.sql` (usually the same name; the table below lists every one). To be sure: `grep -rn 'store: list news' internal/store` shows the line, and the call next to it (`s.q.ListNews`).
+4. The rest is the cause, from pgx or PostgreSQL. A PostgreSQL error ends with `(SQLSTATE xxxxx)`; look the code up in the PostgreSQL manual's "Error Codes" appendix (for example `23502` not-null violation, `57014` query cancelled, `53300` too many connections).
+
+The prefixes for every read path:
+
+| `msg` (handler) | error prefix | store method → sqlc query (`queries/*.sql`) |
+|---|---|---|
+| `list news failed` | `service: list news: store: list news:` | `ListNews` → `ListNews` |
+| `get news failed` | `service: get news: store: get news:` | `GetNews` → `GetNews` |
+| `get daily brief failed` | `service: daily brief: store: daily brief:` | `LatestDailyBrief` → `GetLatestDailyBrief` |
+| `list themes failed` | `service: list themes: store: list active themes:` | `ListActiveThemes` → `ListActiveThemes` |
+| `get theme failed` | `service: get theme: store: get theme:` or `service: get theme articles: store: list theme articles:` | `GetTheme` → `GetTheme`, `ListThemeArticles` → `ListThemeArticles` |
+| `get market snapshot failed` | `service: market snapshot: store: market snapshot:` | `MarketSnapshot` → `GetMarketSnapshot` |
+| `list sectors failed` | `service: list sectors: store: list sector performance:` | `ListSectorPerformance` → `ListSectorPerformance` |
+| `ready check failed` (WARN) | `store: ping:` | `Ready` → `Ping` |
+
+These prefixes are for a failed **query**. When the query worked but a stored row is bad, the store names the row instead of the query: `service: list news: store: news <id>: decode stock_impacts: …` (also after `get news` / `get theme articles`) or `service: list sectors: store: sector performance "<name>": …`. Then fix the data, not the SQL.
+
+The query name is also visible **inside PostgreSQL**: sqlc keeps the `-- name: ListNews :many` comment at the top of the SQL it sends, so `pg_stat_activity` shows which query is running or stuck (see [Slow or stuck queries](#slow-or-stuck-queries)).
+
+**Stepping through it with Delve.** Break on the service and the store method, then send a request. Real session (headless server on port 8003 started as in [section 3](#headless-mode-a-second-terminal-or-an-ide), with `MIGRATE_ON_START=false`; colours and source listings removed; this session was started from the repository root, so paths begin with `./backend-go/` — started from `backend-go/` they begin with `./internal/`):
+
+```
+(dlv) break store.(*Store).ListNews
+Breakpoint 1 set at 0x10466bd10 for github.com/Suthidakhr/ASK/backend-go/internal/store.(*Store).ListNews() ./backend-go/internal/store/news.go:29
+(dlv) break service.(*News).List
+Breakpoint 2 set at 0x1043fc5c0 for github.com/Suthidakhr/ASK/backend-go/internal/service.(*News).List() ./backend-go/internal/service/news.go:35
+(dlv) continue
+```
+
+Then `curl 'localhost:8003/news/?category=%E0%B8%9E%E0%B8%A5%E0%B8%B1%E0%B8%87%E0%B8%87%E0%B8%B2%E0%B8%99&limit=3'` (the category พลังงาน, URL-encoded) in a second terminal:
+
+```
+> [Breakpoint 2] github.com/Suthidakhr/ASK/backend-go/internal/service.(*News).List() ./backend-go/internal/service/news.go:35 (hits goroutine(26):1 total:1) (PC: 0x1043fc5c0)
+(dlv) args
+n = ("*github.com/Suthidakhr/ASK/backend-go/internal/service.News")(0x4ea26c058e70)
+ctx = context.Context(*context.valueCtx) 0xbeef000000000108
+category = "พลังงาน"
+limit = 3
+~r0 = []github.com/Suthidakhr/ASK/backend-go/internal/domain.NewsItem len: 1, cap: 72339069014638592, [...]
+~r1 = (unreadable could not resolve interface type)
+(dlv) print n.retentionDays
+7
+(dlv) continue
+> [Breakpoint 1] github.com/Suthidakhr/ASK/backend-go/internal/store.(*Store).ListNews() ./backend-go/internal/store/news.go:29 (hits goroutine(26):1 total:1) (PC: 0x10466bd10)
+(dlv) print since
+time.Time(2026-11-29T00:17:18Z, -604795958223165){
+	wall: 14031802070448541720,
+	…
+(dlv) print limit
+3
+(dlv) stack
+ 0  0x000000010466bd10 in github.com/Suthidakhr/ASK/backend-go/internal/store.(*Store).ListNews
+    at ./backend-go/internal/store/news.go:29
+ 1  0x00000001043fc6b0 in github.com/Suthidakhr/ASK/backend-go/internal/service.(*News).List
+    at ./backend-go/internal/service/news.go:39
+ 2  0x00000001043f9fc8 in github.com/Suthidakhr/ASK/backend-go/internal/httpapi.handleListNews.func1
+    at ./backend-go/internal/httpapi/news.go:38
+ 3  0x00000001043ab930 in net/http.HandlerFunc.ServeHTTP
+    …
+ 5  0x00000001043f7c20 in github.com/Suthidakhr/ASK/backend-go/internal/httpapi.router.ServeHTTP
+    at ./backend-go/internal/httpapi/server.go:117
+(frames 6–19, the middleware chain from section 3, removed)
+```
+
+- `~r0`, `~r1` in `args` are the **return values**, not filled in yet at the first line: ignore their garbage. `since` is the retention cutoff the service computed (now − 7 × 24 h).
+- `print since` shows `time.Time`'s internals; the readable instant is the part in brackets, `2026-11-29T00:17:18Z`.
+- `stepout` (`so`) runs to the end of the function and prints `Values returned:`, the easiest way to see what a store or service call produced. Real, from `dlv test ./internal/service -- -test.run 'TestBriefTodayIsTheBangkokDate/2026-06-21T18:30:00Z'` with `break service.bangkokDate`:
+
+```
+(dlv) print t
+time.Time(2026-06-21T18:30:00Z){
+	wall: 0,
+	ext: 63917663400,
+	loc: *time.Location nil,}
+(dlv) stepout
+> github.com/Suthidakhr/ASK/backend-go/internal/service.(*Brief).Current() ./internal/service/brief.go:31 (PC: 0x10069cd9c)
+Values returned:
+	~r0: github.com/Suthidakhr/ASK/backend-go/internal/domain.Date {year: 2026, month: June (6), day: 22}
+```
+
+  18:30 UTC on 21 June is already 22 June in Bangkok: that is the brief's "today".
+
+#### Transactions: `store.WithTx` and `AfterCommit`
+
+Reads use single statements and need no transaction. Writes that must happen together use `store.WithTx` (`internal/store/tx.go`):
+
+```go
+err := s.WithTx(ctx, func(tx store.Tx) error {
+    // queries on tx …; return an error → ROLLBACK
+    tx.AfterCommit(func() { /* runs only after a successful COMMIT */ })
+    return nil // → COMMIT, then the AfterCommit functions run, in order
+})
+```
+
+- `fn` returns `nil` → COMMIT, then every function registered with `AfterCommit` runs, in registration order, on the same goroutine.
+- `fn` returns an error or panics → ROLLBACK, **no** `AfterCommit` function runs; a panic is re-raised after the rollback.
+- The rollback is sent with a context that ignores cancellation, so a client that disconnects mid-transaction cannot leave it open.
+- Hooks run after the data is committed, so a hook must be tiny and must not fail the request (Epic 4 uses one to wake a worker lane). A hook that panics is **not** recovered by `WithTx`: the panic reaches the caller although the data is already committed. A hook registered after COMMIT (from inside a hook, or through a `Tx` kept after `WithTx` returned) never runs, and `AfterCommit` must be called only on `WithTx`'s goroutine.
+
+*Java comparison:* `WithTx` is `TransactionTemplate.execute(…)`, and `AfterCommit` is `TransactionSynchronization.afterCommit()` registered through `TransactionSynchronizationManager.registerSynchronization` — the hook runs only if the commit succeeded, never on rollback.
+
+Today only the demo seed (`SeedDemo`: news, analyses, brief and snapshot in one transaction) and the test helpers use `WithTx`; no code registers an `AfterCommit` hook yet. The tests `TestWithTx*` (`internal/store/tx_test.go`, tag `integration`) show commit, rollback, panic and hook order. Known edge cases (COMMIT on a cancelled context, nested `WithTx` with only 4 connections) are recorded in DW-29 for the first story that registers hooks.
+
+#### Migrations
+
+- SQL files in `internal/store/migrations/` (`00001_create_news_items.sql` …), run by **goose** and **embedded in the binary** (`//go:embed`): the deployed binary carries its own migrations. Rules for new files are in that folder's `README.md` (never edit an applied migration; add a new one).
+- They run over **`DATABASE_URL_DIRECT`**, not the pooled `DATABASE_URL`. On Neon the pooled endpoint is PgBouncer in transaction mode, which cannot hold the session lock below; locally both URLs are the same.
+- Only one process migrates at a time: goose takes a PostgreSQL **session advisory lock** (id `4097083626`, goose's default) and keeps trying every second for up to **5 minutes**. A second instance starting at the same time waits, then sees nothing pending.
+- Each migration runs in its own transaction. A failing migration is rolled back completely, the version stays at the last good one, and the process stops.
+- goose records progress in the table **`goose_db_version`** (one row per applied version).
+- `MIGRATE_ON_START=true` (default): every start runs `migrate up` first. With `false`, run them yourself.
+
+*Java comparison:* Flyway with `spring.flyway.enabled=true`: versioned SQL files, a history table (`flyway_schema_history` ≈ `goose_db_version`), and a database lock so that two instances do not migrate at once.
+
+Commands (`make migrate` / `make migrate-status` load `.env` first; without `make`, the URLs must be in your environment):
+
+```bash
+go run ./cmd/ask migrate status    # or: make migrate-status
+go run ./cmd/ask migrate up        # or: make migrate
+```
+
+`migrate status` on a fresh database (real output):
+
+```
+{"time":"2026-12-06T00:13:12.096259Z","level":"INFO","msg":"migration","migration":"00001_create_news_items.sql","state":"pending"}
+{"time":"2026-12-06T00:13:12.096358Z","level":"INFO","msg":"migration","migration":"00002_create_ai_analyses.sql","state":"pending"}
+{"time":"2026-12-06T00:13:12.096365Z","level":"INFO","msg":"migration","migration":"00003_create_daily_briefs.sql","state":"pending"}
+{"time":"2026-12-06T00:13:12.096369Z","level":"INFO","msg":"migration","migration":"00004_create_themes.sql","state":"pending"}
+{"time":"2026-12-06T00:13:12.096372Z","level":"INFO","msg":"migration","migration":"00005_create_market_tables.sql","state":"pending"}
+{"time":"2026-12-06T00:13:12.096376Z","level":"INFO","msg":"migration status","db_version":0,"pending":5}
+```
+
+`migrate up` while another session held the lock for 6 seconds: it waited, then applied all five (`time` reported `6.044 total`):
+
+```
+{"time":"2026-12-06T00:13:26.191413Z","level":"INFO","msg":"migrations applied","applied":5,"db_version":5}
+```
+
+After that, `migrate status` shows `"state":"applied"` on every line and `"db_version":5,"pending":0`. To look at the version table, see [the psql section](#inspecting-the-data-with-psql). Failure cases: [a migration fails](#a-migration-fails) and [the migration lock is held](#the-migration-lock-is-held).
+
+#### Log lines of `/ready` and the read endpoints
+
+Every request still writes the one `http request` access line from Epic 1. The `path` in it has **no query string**: `GET /news/?limit=2` is logged as `"path":"/news/"`, so a 422 cannot be told apart from a 200 by its path, only by `status`. Real lines, one per endpoint:
+
+```
+{"time":"2026-12-06T00:13:39.059867Z","level":"INFO","msg":"http request","request_id":"7d763ef9-636d-490d-8825-99598637fed3","method":"GET","path":"/ready","status":200,"duration_ms":1}
+{"time":"2026-12-06T00:13:39.077611Z","level":"INFO","msg":"http request","request_id":"b5e1634d-3534-417f-93aa-998e1b673a90","method":"GET","path":"/news/","status":200,"duration_ms":2}
+{"time":"2026-12-06T00:13:39.086572Z","level":"INFO","msg":"http request","request_id":"7a8b8e33-08c1-4dc4-8f4e-53e8c7b39324","method":"GET","path":"/news/news-001","status":200,"duration_ms":1}
+{"time":"2026-12-06T00:13:39.094423Z","level":"INFO","msg":"http request","request_id":"2625047e-572c-4820-9c6a-4dd88b185513","method":"GET","path":"/news/nope","status":404,"duration_ms":1}
+{"time":"2026-12-06T00:13:39.109374Z","level":"INFO","msg":"http request","request_id":"f76b0f8a-33f7-44bf-819a-f8cf0890a83f","method":"GET","path":"/daily-brief/","status":200,"duration_ms":1}
+{"time":"2026-12-06T00:13:39.125387Z","level":"INFO","msg":"http request","request_id":"5bd6e5b9-4cfd-4564-9dc6-a00ff378eb2f","method":"GET","path":"/trends/nope","status":404,"duration_ms":0}
+{"time":"2026-12-06T00:13:39.134122Z","level":"INFO","msg":"http request","request_id":"f46ecf2c-c3ab-42f4-b846-9c3b007e2b68","method":"GET","path":"/market/snapshot","status":200,"duration_ms":2}
+{"time":"2026-12-06T00:13:39.149399Z","level":"INFO","msg":"http request","request_id":"555e32fa-20ef-4f03-a45b-08f10552a2f5","method":"GET","path":"/news/","status":422,"duration_ms":0}
+```
+
+(Same run also: `/health`, `/news/categories`, `/trends/`, `/market/sectors`, all 200.) The last line is `?limit=0`: its body was `{"detail":[{"loc":["query","limit"],"msg":"Input should be greater than or equal to 1","type":"greater_than_equal"}]}`.
+
+**What is logged besides the access line:**
+
+| Situation | Extra line | Status the client gets |
+|---|---|---|
+| Normal answer, empty answer (`[]`), 404 (`News not found`, `Theme not found`, `No daily brief available`, `No market snapshot available`), 410 `Theme archived`, 422 | **none** — these are normal states, not server errors | 200 / 404 / 410 / 422 |
+| The database call failed (down, timeout, bad row) | ERROR `<handler msg>` with the wrapped error in `err` (table above) | 500 `{"detail":"Internal Server Error"}`: the cause is **never** sent to the client |
+| The client went away while waiting | INFO `request cancelled` with the cause in `err` | 499 (nobody receives it) |
+| `/ready` failed | WARN `ready check failed` | 503 `{"status":"unavailable"}` |
+| Boot | `migrations applied` (`applied`, `db_version`) or `migrations skipped`; `demo data seeded` | — |
+| `ask migrate status` | one `migration` line per file (`migration`, `state`), then `migration status` (`db_version`, `pending`) | — |
+
+**499** is nginx's code for "client closed request". It is not an error of ours: a browser tab closed, a `curl` stopped with Ctrl-C, or Next.js aborting a fetch. Nothing is sent; the handler writes one INFO `request cancelled` line (D-187). Many 499s together usually mean the database got slow enough for clients to give up; read them next to the `duration_ms` of the 200s (a real example is in [Pool exhausted](#pool-exhausted-slow-or-stuck-queries)):
+
+```bash
+jq -c 'select(.status == 499 or .msg == "request cancelled") | {time, request_id, msg, path, status, err}' /tmp/ask.log
+```
+
+The read handlers have no deadline of their own (only `/ready` has its 3 s), so a stuck query waits until the client gives up; that is recorded as DW-43.
+
+#### The demo seed (`SEED_DEMO_DATA=true`)
+
+With `SEED_DEMO_DATA=true` (as in `.env.example`; the default is `false`), every start writes v1's demo data in one transaction, after the migrations and before the port opens (`demo data seeded`):
+
+- **News:** v1's five `mock_data.py` articles `news-001` … `news-005` with their analyses, timestamps computed from the start time like v1 (`news-001` = start − 6 h, …). Each start refreshes them, so the feed never ages out of the 7-day window. Articles you added yourself are kept.
+- **Daily brief:** v1's `DAILY_BRIEF_DATA`, `brief_date` = the **UTC** date of the start (v1 did the same), `generated_at` = start − 30 min. Started between 00:00 and 07:00 Bangkok time (17:00–24:00 UTC), that date is already "yesterday" in Bangkok, so `GET /daily-brief/` serves it with `"is_fallback":true` — expected. A brief written by the brief job (`model` set) is never overwritten.
+- **Market:** v1's snapshot (`snapshot_at` = start − 5 min). **No sector performance** (v1 had none until n8n pushed it), so `/market/sectors` is `[]`. The legacy `/market/overview`, `/ticker`, `/indices` answer only when the process started with the seed; otherwise 404.
+- **No themes** (v1 seeded none), so `GET /trends/` is `[]` until the themes job (Epic 7) runs. Insert one by hand to test (SQL in [Tracing `/trends/`](#tracing-get-trends-and-get-trendsid)).
+
+If the seed is on where it should not be, see [`SEED_DEMO_DATA` accidentally true](#seed_demo_data-accidentally-true).
+
+#### Inspecting the data with psql
+
+Open a shell in the compose database (no local `psql` needed):
+
+```bash
+docker compose exec db psql -U ask -d ask          # interactive; \q to quit
+docker compose exec -T db psql -U ask -d ask -c "SELECT 1"   # one statement (-T: no terminal, for scripts and pipes)
+```
+
+With a local `psql` the URL works too: `psql 'postgres://ask:ask@localhost:55432/ask?sslmode=disable'`. Use `-d ask_test` for the integration-test database (the tests drop and recreate its tables). `now()` in these queries is the **database's** clock; the service uses its own (`clock.System`), which on one machine is the same.
+
+All queries below ran against the dev database on 2026-12-06 at about 00:14 UTC (07:14 Bangkok), with the demo seed plus one article without analysis (`dbg-no-analysis`) and three themes inserted by hand:
+
+```sql
+INSERT INTO news_items (id, headline, source, source_url, content, content_hash, category, published_at)
+VALUES ('dbg-no-analysis', 'Debug article without analysis', 'Debug', 'https://example.test/dbg-1', 'body', repeat('a', 64), 'หุ้นไทย', now() - interval '10 minutes');
+```
+
+**1. Latest news, with or without analysis** (what `GET /news/` lists, before the retention window):
+
+```bash
+docker compose exec -T db psql -U ask -d ask -c "SELECT n.id, n.category, n.published_at, a.news_id IS NOT NULL AS has_analysis, a.source AS analysis_source, a.sentiment FROM news_items n LEFT JOIN ai_analyses a ON a.news_id = n.id ORDER BY n.published_at DESC, n.id LIMIT 10"
+```
+```
+       id        | category  |         published_at          | has_analysis | analysis_source | sentiment
+-----------------+-----------+-------------------------------+--------------+-----------------+-----------
+ dbg-no-analysis | หุ้นไทย     | 2026-12-06 00:03:45.768847+00 | f            |                 |
+ news-005        | ตลาดโลก   | 2026-12-05 23:13:33.924342+00 | t            | webhook         | bullish
+ news-004        | เทคโนโลยี  | 2026-12-05 21:13:33.924342+00 | t            | webhook         | bullish
+ news-003        | หุ้นไทย     | 2026-12-05 20:13:33.924342+00 | t            | webhook         | bullish
+ news-002        | พลังงาน    | 2026-12-05 19:13:33.924342+00 | t            | webhook         | neutral
+ news-001        | ดอกเบี้ยโลก | 2026-12-05 18:13:33.924342+00 | t            | webhook         | bullish
+(6 rows)
+```
+
+Only the articles still waiting for an analysis (the frontend shows "Analysis in progress" for those younger than 24 h):
+
+```bash
+docker compose exec -T db psql -U ask -d ask -c "SELECT n.id, n.headline, n.published_at, now() - n.published_at AS age FROM news_items n WHERE NOT EXISTS (SELECT 1 FROM ai_analyses a WHERE a.news_id = n.id) ORDER BY n.published_at DESC LIMIT 10"
+```
+```
+       id        |            headline            |         published_at          |       age
+-----------------+--------------------------------+-------------------------------+-----------------
+ dbg-no-analysis | Debug article without analysis | 2026-12-06 00:03:45.768847+00 | 00:10:18.870156
+(1 row)
+```
+
+The seed's analyses have `source = webhook` (an analysis our worker did not produce); the AI worker of Epic 6 writes `worker` with `model` and `prompt_version`.
+
+**2. Items inside the retention window, per category.** Set `days` to `NEWS_RETENTION_DAYS` (default 7). The window is a fixed 24 h × days back from now, like v1 (not calendar days, hence `hours => 24 * :days`). psql substitutes `-v` variables in SQL read from standard input or `-f file`, not in `-c`, hence the here-document:
+
+```bash
+docker compose exec -T db psql -U ask -d ask -v days=7 <<'SQL'
+SELECT category,
+       count(*) FILTER (WHERE published_at >= now() - make_interval(hours => 24 * :days)) AS in_window,
+       count(*) FILTER (WHERE published_at <  now() - make_interval(hours => 24 * :days)) AS too_old,
+       max(published_at) AS newest
+FROM news_items
+GROUP BY category
+ORDER BY category COLLATE "C";
+SQL
+```
+```
+ category  | in_window | too_old |            newest
+-----------+-----------+---------+-------------------------------
+ ดอกเบี้ยโลก |         1 |       0 | 2026-12-05 18:13:33.924342+00
+ ตลาดโลก   |         1 |       0 | 2026-12-05 23:13:33.924342+00
+ พลังงาน    |         1 |       0 | 2026-12-05 19:13:33.924342+00
+ หุ้นไทย     |         2 |       0 | 2026-12-06 00:03:45.768847+00
+ เทคโนโลยี  |         1 |       0 | 2026-12-05 21:13:33.924342+00
+(5 rows)
+```
+
+(`-c "…:days…"` fails with `ERROR:  syntax error at or near ":"`: psql does not substitute variables in `-c`.) A category page that is empty while `too_old` is not 0 means the articles aged out; `GET /news/{id}` still opens them, because it has no retention window.
+
+**3. Today's and yesterday's brief by Bangkok date** (what `GET /daily-brief/` chooses from):
+
+```bash
+docker compose exec -T db psql -U ask -d ask <<'SQL'
+SELECT now() AS db_now_utc,
+       (now() AT TIME ZONE 'Asia/Bangkok')::date AS bangkok_today,
+       (now() AT TIME ZONE 'UTC')::date          AS utc_today;
+WITH d AS (SELECT (now() AT TIME ZONE 'Asia/Bangkok')::date AS today)
+SELECT b.brief_date,
+       CASE WHEN b.brief_date = d.today THEN 'today' ELSE 'yesterday -> is_fallback=true' END AS served_as,
+       b.overall_sentiment, b.generated_at, b.model
+FROM daily_briefs b, d
+WHERE b.brief_date BETWEEN d.today - 1 AND d.today
+ORDER BY b.brief_date DESC;
+SQL
+```
+```
+          db_now_utc          | bangkok_today | utc_today
+------------------------------+---------------+------------
+ 2026-12-06 00:14:18.67153+00 | 2026-12-06    | 2026-12-06
+(1 row)
+
+ brief_date | served_as | overall_sentiment |         generated_at          | model
+------------+-----------+-------------------+-------------------------------+-------
+ 2026-12-06 | today     | bullish           | 2026-12-05 23:43:33.924342+00 | 
+(1 row)
+```
+
+The endpoint serves the **first** row (the newest date). No row → 404 `No daily brief available`. Between 00:00 and 07:00 Bangkok time `bangkok_today` and `utc_today` differ by one day; that is where date bugs show up. An empty `model` means a seed row.
+
+**4. Active vs archived themes (the 48 h rule).** A theme is **active** when `superseded_at` is NULL **and** `last_article_at` is **after** now − 48 h; anything else answers 410 `Theme archived`. Exactly 48 h old is archived.
+
+```bash
+docker compose exec -T db psql -U ask -d ask <<'SQL'
+SELECT t.theme_id, t.last_article_at, t.superseded_at,
+       date_trunc('second', now() - t.last_article_at) AS age,
+       CASE WHEN t.superseded_at IS NULL AND t.last_article_at > now() - interval '48 hours'
+            THEN 'active' ELSE 'archived (410)' END AS state,
+       (SELECT count(*) FROM theme_articles ta WHERE ta.theme_id = t.theme_id) AS links
+FROM themes t
+ORDER BY t.last_article_at DESC, t.theme_id;
+SQL
+```
+```
+   theme_id   |        last_article_at        |         superseded_at         |       age       |     state      | links
+--------------+-------------------------------+-------------------------------+-----------------+----------------+-------
+ t-active     | 2026-12-05 23:13:45.769495+00 |                               | 01:00:32        | active         |     2
+ t-superseded | 2026-12-05 22:13:45.769495+00 | 2026-12-05 23:43:45.769841+00 | 02:00:32        | archived (410) |     1
+ t-old        | 2026-12-04 00:13:44.769495+00 |                               | 2 days 00:00:33 | archived (410) |     1
+(3 rows)
+```
+
+The API agreed: `GET /trends/` → `["t-active"]` (theme ids only, via `jq -c '[.[].theme_id]'`), `GET /trends/t-active` 200, `t-superseded` and `t-old` 410.
+
+**5. The goose version table:**
+
+```bash
+docker compose exec -T db psql -U ask -d ask -c "SELECT id, version_id, is_applied, tstamp FROM goose_db_version ORDER BY id"
+```
+```
+ id | version_id | is_applied |           tstamp
+----+------------+------------+----------------------------
+  1 |          0 | t          | 2026-12-06 00:13:12.082989
+  2 |          1 | t          | 2026-12-06 00:13:26.166621
+  3 |          2 | t          | 2026-12-06 00:13:26.171933
+  4 |          3 | t          | 2026-12-06 00:13:26.175157
+  5 |          4 | t          | 2026-12-06 00:13:26.177491
+  6 |          5 | t          | 2026-12-06 00:13:26.180633
+(6 rows)
+```
+
+Version 0 is goose's own first row, created when the table is (here by `migrate status`). The highest `version_id` is the `db_version` in the logs; it must equal the number of the last file in `internal/store/migrations/`. `tstamp` has no time zone (the server's, UTC in the container).
+
+**Is the feed query using its index?** Run the query with `EXPLAIN (ANALYZE, BUFFERS)`. The parameters are written as literals here, so the plan is close to, not identical with, the one the app gets for its bound values:
+
+```bash
+docker compose exec -T db psql -U ask -d ask <<'SQL'
+EXPLAIN (ANALYZE, BUFFERS, COSTS OFF)
+SELECT n.id, n.published_at, a.sentiment
+FROM news_items n
+LEFT JOIN ai_analyses a ON a.news_id = n.id
+WHERE n.published_at >= now() - interval '7 days'
+  AND (NULL::text IS NULL OR n.category = NULL::text)
+ORDER BY n.published_at DESC, n.id
+LIMIT 20;
+SQL
+```
+```
+ Limit (actual time=0.032..0.033 rows=6.00 loops=1)
+   Buffers: shared hit=23
+   ->  Incremental Sort (actual time=0.031..0.032 rows=6.00 loops=1)
+         Sort Key: n.published_at DESC, n.id
+         Presorted Key: n.published_at
+         …
+         ->  Nested Loop Left Join (actual time=0.009..0.016 rows=6.00 loops=1)
+               ->  Index Scan using idx_news_items_published_at on news_items n (actual time=0.004..0.005 rows=6.00 loops=1)
+                     Index Cond: (published_at >= (now() - '7 days'::interval))
+               ->  Index Scan using ai_analyses_pkey on ai_analyses a (actual time=0.001..0.001 rows=0.83 loops=6)
+                     Index Cond: (news_id = n.id)
+ Planning Time: 0.243 ms
+ Execution Time: 0.052 ms
+```
+
+(Some `Buffers`/`Index Searches` lines removed.) What to look for: `Index Scan using idx_news_items_published_at` (with a category: `idx_news_items_category_published_at`), one index lookup per article for the analysis (`loops=6`), and an execution time far below the request's `duration_ms`. With only six rows PostgreSQL may choose a `Seq Scan` instead: that is correct for a tiny table, not a problem (`SET enable_seqscan = off;` before `EXPLAIN` makes sequential scans so expensive for the planner that it shows the index plan it would use for a big table). If `Execution Time` is small but `duration_ms` is large, the time went into waiting for a connection or a lock, not into the query: see the next part.
+
+#### Slow or stuck queries
+
+`pg_stat_activity` lists what every connection is doing. Because sqlc keeps the `-- name:` comment, you can see which query is waiting. Real output while a `psql` session held `LOCK TABLE news_items IN ACCESS EXCLUSIVE MODE` and five `GET /news/` requests were waiting:
+
+```bash
+docker compose exec -T db psql -U ask -d ask -c "SELECT pid, application_name AS app, state, wait_event_type, wait_event, date_trunc('second', now() - query_start) AS waiting, left(query, 45) AS query FROM pg_stat_activity WHERE datname = 'ask' AND pid <> pg_backend_pid() ORDER BY query_start"
+```
+```
+ pid | app  | state  | wait_event_type | wait_event | waiting  |              query
+-----+------+--------+-----------------+------------+----------+---------------------------------
+ 549 | psql | active | Timeout         | PgSleep    | 00:00:06 | SELECT pg_sleep(25)
+ 225 |      | active | Lock            | relation   | 00:00:05 | -- name: ListNews :many        +
+     |      |        |                 |            |          | SELECT                         +
+     |      |        |                 |            |          |     n.id,                      +
+ 550 |      | active | Lock            | relation   | 00:00:05 | -- name: ListNews :many        +
+ …
+(two more ListNews rows and two unrelated rows removed)
+```
+
+- `app` empty = our service (pgx sets no application name); `psql` = a manual session.
+- `wait_event_type` `Lock` = waiting for another session's lock; `Client`/`ClientRead` + `idle` = an idle pooled connection, normal.
+- Find who blocks whom (real, a second run with one `GET /news/` waiting behind a `psql` session's table lock):
+
+```bash
+docker compose exec -T db psql -U ask -d ask -c "SELECT pid, mode, granted, relation::regclass FROM pg_locks WHERE relation = 'news_items'::regclass" -c "SELECT pid, pg_blocking_pids(pid) AS blocked_by, left(query, 25) AS query FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid)) > 0"
+```
+```
+ pid |        mode         | granted |  relation
+-----+---------------------+---------+------------
+ 462 | AccessExclusiveLock | t       | news_items
+ 211 | AccessShareLock     | f       | news_items
+(2 rows)
+
+ pid | blocked_by |          query
+-----+------------+-------------------------
+ 211 | {462}      | -- name: ListNews :many+
+     |            | S
+(1 row)
+```
+
+  `granted = f` is the waiter (our `ListNews`), `blocked_by` names the holder (462).
+- Cancel the waiting **query**: `SELECT pg_cancel_backend(211);` → `t`. The request fails at once with a 500 and the SQLSTATE for "cancelled" (real):
+
+```
+{"time":"2026-12-06T00:27:02.862287Z","level":"ERROR","msg":"list news failed","request_id":"blocked-1","err":"service: list news: store: list news: ERROR: canceling statement due to user request (SQLSTATE 57014)"}
+```
+
+- Close the **holder's session**: `SELECT pg_terminate_backend(462);` → `t`; its `psql` printed `FATAL:  terminating connection due to administrator command`, its transaction rolled back and the lock was gone. Terminate a session you know (a forgotten `psql`, a stuck migration); terminating one of the service's own connections only fails the request that was using it.
+
+What the service and the clients saw is under [Pool exhausted](#pool-exhausted-slow-or-stuck-queries).
+
+#### Tracing each endpoint
+
+The four layers are the same everywhere; these are the rules and surprises per endpoint.
+
+##### Tracing `GET /news/` and `GET /news/{id}`
+
+- Routes (`internal/httpapi/server.go`): `GET /news` → 307 `/news/` (query kept); `GET /news/` → `handleListNews`; `GET /news/categories` (a literal segment beats `{id}` in ServeMux, so "categories" is never looked up as an id); `GET /news/{id}`; `GET /news/{id}/` → 307 `/news/{id}` (v1's `redirect_slashes`). Every redirect sends a relative `Location` and no body.
+- List: `service.News.List` computes `since = now − NEWS_RETENTION_DAYS × 24 h`; `store.ListNews` runs **one** query with the analysis `LEFT JOIN`ed (never one query per article), newest first, `id` breaking ties. The query string is parsed like v1's Starlette (D-182): `limit` 1–50 (default 20), `category` one of the five Thai categories; anything else is a 422 with `loc ["query", …]`, decided before the database is asked.
+- Detail: `handleGetNews` → `service.News.Get` → `store.GetNews` (`GetNews`: one row, analysis joined). **No retention window**, like v1: an article too old for the feed still opens by id. `pgx.ErrNoRows` becomes `domain.ErrNotFound` in the store; the handler answers 404 `{"detail":"News not found"}` without logging.
+- Ids answered without a query: invalid UTF-8 or a NUL byte (`/news/%FF`, `/news/a%00b`) → 404 `News not found` (PostgreSQL would reject such text with an error, i.e. a 500); an escaped slash (`/news/a%2Fb`) → 404 `Not Found`, as v1's router did.
+- `GET /news/categories` never touches the database: `service.News.Categories()` sorts `domain.Categories()` by code point, the order v1's `sorted(set)` produced.
+- Check by hand: `curl -s 'localhost:8000/news/?limit=1' | jq -c '.items[0] | {id, ai_analysis}'` (real: `{"id":"dbg-no-analysis","ai_analysis":null}` — an article without analysis has `"ai_analysis":null`, never a missing key), `curl -s localhost:8000/news/categories`, `curl -si 'localhost:8000/news?limit=2' | grep -i location`.
+
+##### Tracing `GET /daily-brief/`
+
+- Routes: `GET /daily-brief` → 307 `/daily-brief/`; `GET /daily-brief/` → `handleGetDailyBrief` (`brief.go`). `POST /webhooks/daily-brief` is 404 on purpose (v1-only webhook, D-047).
+- `service.Brief.Current` reads the clock **once**, takes the **Bangkok** calendar date as "today" and asks `store.LatestDailyBrief` (`GetLatestDailyBrief`) for the newest brief dated *yesterday … today*: one query answers "today, else yesterday". `is_fallback` is simply "the brief's date is not today". A brief dated after today is never served. Nothing older than yesterday is a fallback (D-054 default, ⏳ OWNER): after two days without a brief the answer is 404.
+- Answers: 200 `DailyBrief`; 404 `{"detail":"No daily brief available"}` (not logged: production starts with no brief until the brief job of Story 7.1 runs); ERROR `get daily brief failed` + 500; INFO `request cancelled` + 499.
+- `brief_date` is a `date` column read into `domain.Date` from year/month/day: no time zone can shift it (`TestDailyBriefDateIgnoresTheSessionTimeZone`). If the frontend shows the wrong day, check the clock's instant and the Bangkok conversion, not the column ([UTC vs Bangkok](#the-brief-shows-the-wrong-day-utc-vs-bangkok)).
+- Two experiments on the dev database (they change data; restart with the seed to restore): `UPDATE daily_briefs SET brief_date = brief_date - 1` turns today's brief into the fallback (`"is_fallback":true`); a second one makes the endpoint 404 (Story 2.4 run on 2026-12-05: first `"brief_date":"2026-12-04"`, `"is_fallback":true`, then `HTTP/1.1 404 Not Found` `{"detail":"No daily brief available"}`).
+- Tests: `go test ./internal/service -run 'TestBrief' -v`; on the database, `TestDailyBriefFallbackWithDatabase` (tag `integration`) walks the seed's brief from "today" to "fallback" to 404.
+
+##### Tracing `GET /trends/` and `GET /trends/{id}`
+
+- Routes: `GET /trends` → 307 `/trends/`; `GET /trends/` → `handleListThemes`; `GET /trends/{id}` → `handleGetTheme` (`trends.go`); `GET /trends/{id}/` → 307 `/trends/{id}`. `POST /webhooks/themes` is 404 on purpose (D-047): themes come from the themes job (Epic 7, Story 7.2).
+- The 48 h rule lives in `service.Themes` (`internal/service/themes.go`), clock read once per request.
+  - List: `service.Themes.Active` passes the cutoff (now − 48 h) to `ListActiveThemes` (one query, newest `last_article_at` first, `theme_id` breaks ties). Nothing active → `[]`.
+  - One theme: `GetTheme` (any theme, active or not) → unknown: 404 `{"detail":"Theme not found"}`; superseded or 48 h old: 410 `{"detail":"Theme archived"}` (the frontend shows its "archived" state); otherwise `ListThemeArticles` (second query: the constituents through `theme_articles`, analysis joined, newest first). 404 and 410 are not logged. Failures: ERROR `list themes failed` / `get theme failed` + 500.
+  - Same id guards as news: `/trends/%FF`, `/trends/a%00b` → 404 `Theme not found` without a query; `/trends/a%2Fb` → 404 `Not Found`.
+- A theme that should be listed but is not: check `superseded_at` and `age` in [query 4](#inspecting-the-data-with-psql) (≥ 48 h = archived), and that the server clock is right.
+- A theme with fewer constituents than `article_count`: articles were purged (the `theme_articles` rows go with them, `ON DELETE CASCADE`); `article_count` is stored, not recounted.
+- Insert test themes by hand (they stay until you delete them or `docker compose down -v`). This is the SQL used for query 4 above:
+
+```bash
+docker compose exec -T db psql -U ask -d ask <<'SQL'
+INSERT INTO themes (theme_id, name, description, overall_sentiment, article_count, last_article_at, created_at, run_date)
+VALUES ('t-active','A','d','bullish',2, now() - interval '1 hour', now() - interval '2 hours', current_date),
+       ('t-old','O','d','neutral',1, now() - interval '48 hours 1 second', now() - interval '3 days', current_date - 3),
+       ('t-superseded','S','d','bearish',1, now() - interval '2 hours', now() - interval '1 day', current_date - 1);
+UPDATE themes SET superseded_at = now() - interval '30 minutes' WHERE theme_id = 't-superseded';
+INSERT INTO theme_articles VALUES ('t-active','news-001'),('t-active','news-002'),('t-old','news-003'),('t-superseded','news-004');
+SQL
+```
+```
+INSERT 0 3
+UPDATE 1
+INSERT 0 4
+```
+
+- Tests: `go test ./internal/service -run TestThemesGetArchiveRule -v` (the 48 h boundary, fake store); with the database, `TestListActiveThemes`, `TestListThemeArticles`, `TestThemeConstraints`, `TestThemeArticlesCascade` (`./internal/store`) and `TestTrendsArchiveWithDatabase` (`./internal/httpapi`).
+
+##### Tracing `/market/*`
+
+- Routes (`market.go`): `GET /market/snapshot`, `/market/sectors`, `/market/overview`, `/market/ticker`, `/market/indices`; each with a trailing slash → 307 to the path without it. `/market`, `/market/` and anything else under it → 404. `POST /webhooks/market-snapshot` and `/webhooks/sector-performance` are 404 on purpose (D-047).
+- **Nothing fetches market data.** `internal/market/provider.go` holds only the `Provider` interface and the `none` stub; no job calls it until the owner chooses a provider (D-052 ⏳ OWNER). In production the snapshot is 404 and the sectors `[]` — "unavailable" states the widgets already handle.
+- `GET /market/snapshot` → `service.Market.Snapshot` → `store.MarketSnapshot` (`GetMarketSnapshot`: the single row `id = 1`). The store decodes the `payload` jsonb and runs `domain.MarketSnapshot.Validate`: a non-finite number, a direction outside `positive|negative|neutral`, or a direction against the sign of `change_pct` (positive below 0, negative above 0) makes the request a 500 with ERROR `get market snapshot failed`, so the widget shows "unavailable" instead of a misleading number. No row → 404 `{"detail":"No market snapshot available"}`, not logged.
+- `GET /market/sectors` → `ListSectorPerformance` (`ORDER BY position, sector_name COLLATE "C"`: ties in code-point order on every server, D-206; the other tie-breaks still use the database collation, DW-53). The table enforces the same rules with CHECK constraints, so a bad row cannot even be inserted. Empty → `[]`.
+- `GET /market/overview`, `/ticker`, `/indices` serve v1's static values from `internal/httpapi/legacy/*.json` **only when the process started with `SEED_DEMO_DATA=true`** (`Deps.LegacyMarket`); otherwise 404 `No market overview available` / `No ticker data available` / `No index data available` (D-112 ⏳ OWNER default; the frontend's `/stocks` page then hides its overview block). In the overview, `last_updated` (`HH:MM`) and `ai_summary.date` (`DD Mon YYYY`) are the **Bangkok** time of the request (`service.Market.BangkokNow`; v1 used the server's local time); `news_count` is always 5 (v1's `len(NEWS_DATA)`).
+- Two surprises: a database seeded once keeps its snapshot after a restart **without** the seed (it is stored data; only the legacy endpoints follow the flag) — `DELETE FROM market_snapshot` to see the 404; and `"S\u0026P 500"` in a raw response is Go's JSON escaping of `&`, the same string after parsing (DW-52).
+- Look at what is stored:
+
+```bash
+docker compose exec -T db psql -U ask -d ask -c \
+  "SELECT snapshot_at, jsonb_array_length(payload->'indices') AS indices, jsonb_array_length(payload->'tickers') AS tickers, payload->'market_open' AS open FROM market_snapshot"
+docker compose exec -T db psql -U ask -d ask -c "SELECT position, sector_name, change_pct, direction, top_article_id, updated_at FROM sector_performance ORDER BY position"
+```
+
+- A bad row by hand (Story 2.6 run on 2026-12-05): a ticker direction flipped with `jsonb_set` answered `{"detail":"Internal Server Error"}` with this log line, and a NaN sector row was refused by the database:
+
+```bash
+docker compose exec -T db psql -U ask -d ask -c "UPDATE market_snapshot SET payload = jsonb_set(payload, '{tickers,0,direction}', '\"negative\"')"
+curl -s localhost:8000/market/snapshot
+docker compose exec -T db psql -U ask -d ask -c "INSERT INTO sector_performance VALUES ('Energy', 'NaN', 'neutral', NULL, now(), 0)"
+```
+```
+{"time":"2026-12-05T13:13:51.509315Z","level":"ERROR","msg":"get market snapshot failed","request_id":"c5afa215-171d-4101-bcd6-01362a193056","err":"service: market snapshot: store: market snapshot: tickers[0] \"SET\": direction negative contradicts change_pct 0.6"}
+ERROR:  new row for relation "sector_performance" violates check constraint "ck_sector_performance_change_pct_finite"
+```
+
+  Restart with `SEED_DEMO_DATA=true` to restore the snapshot.
+- Tests: `go test ./internal/domain -run 'TestMarketSnapshotValidate|TestSectorPerformanceValidate' -v`, `go test ./internal/httpapi -run 'TestMarket|TestLegacy' -v`; with the database, `TestMarketConstraints`, `TestSeedDemoMarketSnapshot`, `TestMarketSnapshotReadRejectsBadPayloads`, `TestListSectorPerformance` (`./internal/store`) and `TestMarketSnapshotBadDataWithDatabase` (`./internal/httpapi`).
+
+#### Parity tests: reading a failure
+
+The parity tests replay each recorded v1 request (`testdata/contract/<case>.json`, recorded with the clock frozen at `2026-06-22T03:00:00Z`) against v2 and compare the answers **structurally**. The rules are at the top of `internal/httpapi/contract_test.go`; in short: same keys at every level, same JSON kind (`null` vs `[]` fails), timestamps in the pinned layout with the same instant, arrays position by position, every other scalar exactly, a 422 compared on `loc` only, and `content-type`/`location`/`allow` headers. Accepted differences live only in `caseExceptions`, each with its reason; an exception whose path never matches fails as `exception never applied`.
+
+| Test | Where | Needs the database |
+|---|---|---|
+| `TestContractParity` | `contract_test.go` | no: the cases that need no data (`/`, `/health`, 404/405, redirects, the `GET /news/` 422 cases, the legacy market endpoints) |
+| `TestContractParityWithDatabase` | `contract_integration_test.go` (tag `integration`) | yes: news, brief, trends, market against the real store → service → handler |
+| `TestContractFixtureInventory` | `contract_test.go` | no: fails when a fixture is neither replayed nor assigned to a later story |
+
+```bash
+go test ./internal/httpapi -run 'TestContract' -v -count=1
+TEST_DATABASE_URL='postgres://ask:ask@localhost:55432/ask_test?sslmode=disable' \
+  go test -tags integration ./internal/httpapi -run TestContractParityWithDatabase -v -count=1
+```
+
+**How the database run works.** It drops the application tables (and `goose_db_version`) in `ask_test`, migrates, seeds v1's demo data at the recording instant and wires the real store → service → handler with `clock.Fixed` at that instant. Order matters, and the test refuses to run in a wrong order:
+
+- `news-item-pending` runs **last**: `insertPendingArticle` inserts the fixture's article without an analysis under a fresh UUIDv4 (ingest arrives in Story 3.2), and the replay swaps the fixture's id for that one, so the answer must carry exactly the new id (D-174). Put a new DB case before it, or the list cases would see a sixth article.
+- `trends-list-empty` runs on the seed alone; just before `trends-list`, `insertFixtureThemes` writes the two themes v1 received through `POST /webhooks/themes`, through the test-only `store.InsertThemeForTest` (build tag `integration`, so it is never in the binary).
+- Market: `market-sectors-empty` runs on the seed alone; just before `market-sectors`, `insertFixtureSectors` writes the three sectors of the `webhook-sector-performance` request through `store.InsertSectorsForTest`.
+
+**Reading the harness output.** The parity harness prints its **own** format, one line per difference, with a JSON path (`$` is the body root, `$.items[0].published_at` a field inside the first item). It is not go-cmp output. Real failure (from the nil-slice check below):
+
+```
+--- FAIL: TestContractParityWithDatabase (0.08s)
+    --- FAIL: TestContractParityWithDatabase/trends-list-empty (0.00s)
+        contract_integration_test.go:116: trends-list-empty: v2 differs from v1 (GET /trends/):
+              $: JSON type null, v1 has array
+    contract_integration_test.go:120: handler log:
+        {"time":"2026-12-06T00:16:00.309008Z","level":"INFO","msg":"http request","request_id":"7d5db99b-68f3-4dda-836c-91a98b9be5dc","method":"GET","path":"/news/","status":200,"duration_ms":1}
+        …
+```
+
+- Line 1–2: the failing case (`trends-list-empty`, the fixture file name without `.json`).
+- Line 3: the request that was replayed (`GET /trends/`).
+- Then one line per difference: `<path>: <what v2 sent>, v1 <what v1 sent>`. The kinds of line you will see:
+
+| Line | Meaning |
+|---|---|
+| `status: got 404, v1 307` | wrong status (often a missing route or redirect) |
+| `header location: missing, v1 "http://localhost:8000/health"` / `header content-type: got "application/json", v1 sends none` | header differs |
+| `$: key "ai_analysis" missing (v1 has it)` / `$: extra key "x" (v1 has no such key)` | a field is missing or extra (the path is the object that holds the key) |
+| `$: JSON type null, v1 has array` | a nil slice reached the JSON encoder ([nil slice](#an-empty-list-is-sent-as-null)) |
+| `$.published_at: timestamp "…" is not in the pinned layout …` | a timestamp was not written as `domain.Timestamp` ([timestamp](#timestamp-format-mismatch)) |
+| `$.items[4].published_at: instant 2026-06-21T20:00:00.000000Z, v1 2026-06-21T21:00:00Z` | right format, wrong moment: the data or the clock |
+| `$.risks[2]: got "…", v1 "…"` | a value differs |
+| `$.constituent_articles[0].ai_analysis.sentiment: got "bullish", v1 "neutral"` and several more lines on the **same index** | usually wrong **order** (the whole element is another one), not wrong values |
+| `$.detail[0].loc[0]: got "body", v1 "query"` | 422 `loc` ([422](#422-loc-mismatch)) |
+| `$.event_id: got "…", want "…" (the id v2 generated for v1's "…")` | a generated id that is not the one v2 created |
+| `<path>: exception never applied (<reason>)` | a `caseExceptions` path is stale or misspelt |
+
+- `handler log:` after a failure prints every log line the test server wrote during the run, so an ERROR (`list news failed` and its `err`) appears right there.
+
+Earlier real failures, for comparison (Stories 2.2–2.6, each from a deliberate one-line break): the `GET /health/` redirect route removed (`status: got 404, v1 307` + the two header lines above); the seed's `news-001` offset changed from 6 h to 7 h (`$.items[4].published_at: instant 2026-06-21T20:00:00.000000Z, v1 2026-06-21T21:00:00Z`); the categories left unsorted (`$.categories[1]: got "พลังงาน", v1 "ตลาดโลก"`); `news-item-pending` without the id swap (`status: got 404, v1 200`); the brief's `generated_at` one minute off (`$.generated_at: instant 2026-06-22T02:29:00.000000Z, v1 2026-06-22T02:30:00Z`); theme constituents ordered oldest first (four lines on `$.constituent_articles[0]…`); sectors ordered `position DESC` (three lines on `$[0]`); `top_article_id` dropped in the DTO (`$[0].top_article_id: JSON type null, v1 has string`). `market-overview` failing on `$.last_updated` with "want a value matching `^([01]\d|2[0-3]):[0-5]\d$`" means the clock format changed (only `HH:MM` is accepted, D-142); any other overview path means the embedded `legacy/overview.json` no longer matches v1. In the DB run, a wrong instant on every seed item usually means the seed was not written with the frozen clock, a missing item the retention window or the category filter, and `trends-list-empty` failing with one theme that the themes were inserted too early.
+
+**go-cmp output (the other tests).** Unit tests such as `news_test.go`, `dto_test.go` and `config_test.go` compare with `cmp.Diff(want, got)` from `github.com/google/go-cmp`. Its output is marked **`(-want +got)`**: a line starting with `-` is what the test expected, `+` is what the code produced, and lines without a sign are equal context. For long strings it shows the string split into pieces (`strings.Join({…}, "")`) and marks only the pieces that differ. Real output (from the 422 check below):
+
+```
+--- FAIL: TestListNewsValidationErrors (0.01s)
+    news_test.go:190: GET /news/?limit=0 body (-want +got):
+          strings.Join({
+          	`{"detail":[{"loc":["`,
+        - 	"quer",
+        + 	"bod",
+          	`y","limit"],"msg":"Input should be greater than or equal to 1","`,
+          	`type":"greater_than_equal"}]}`,
+          }, "")
+```
+
+Read: expected `"query"`, got `"body"` — the shared `y` is printed once as context. *Java comparison:* like AssertJ's "expected / but was" diff, but per piece rather than per whole value.
+
+Some passing tests provoke an error on purpose and print it, for example `2026/12/06 07:15:58 ERROR response encode failed err="json: unsupported value: NaN"` (Go's default text logger, local time) in `go test ./internal/httpapi`. It is not the failure; look for `--- FAIL`.
+
+#### Failure catalogue
+
+Each entry: **symptom** → **diagnosis** → **fix**. Every output was produced on purpose on 2026-12-06 — the code breaks with a throwaway one-line change that was reverted afterwards (the change is shown), the database states with Docker and `psql`.
+
+##### Triage: a page shows nothing
+
+1. Is v2 up? `curl -s localhost:8000/health` → `{"status":"healthy"}`. No answer: the process is down; read its last `service failed` line.
+2. Is the database reachable? `curl -s localhost:8000/ready` → `{"status":"ready",…}`. 503: [the database is down or unreachable](#the-database-is-down-or-unreachable).
+3. What did the page's endpoint answer? Find its access line: `jq -c 'select(.msg == "http request" and .status >= 400)' /tmp/ask.log`. 500 → read the ERROR line with the same `request_id` and [find the query](#how-a-read-request-flows-handler--service--store--sql). 404/`[]` → the data is not there: check it with [psql](#inspecting-the-data-with-psql) (retention window, Bangkok date, 48 h rule, seed).
+4. The endpoint answers 200 with data, but the page is still empty or old: the frontend caches fetches for 60 s, on disk, across restarts. Stop the frontend, delete `frontend/.next/cache/fetch-cache`, start it again (details in `docs/development.md`, "Run the frontend against backend-go"). A widget that shows "unavailable" got a non-2xx answer; one that shows nothing at all may have received `[]` (the sector heatmap renders nothing for `[]`).
+5. Still unclear: compare with v1 — run the parity tests; a structural difference shows up there first.
+
+##### The database is down or unreachable
+
+- **Symptom:** every page shows "unavailable" or an error; `/health` still answers 200; `/ready` answers 503. Real, with the server running and the database stopped (`docker compose stop db`):
+
+```
+/health        -> {"status":"healthy"} 200
+/ready         -> {"status":"unavailable"} 503
+/news/?limit=1 -> {"detail":"Internal Server Error"} 500
+/daily-brief/  -> {"detail":"Internal Server Error"} 500
+```
+```
+{"time":"2026-12-06T00:24:46.250455Z","level":"WARN","msg":"ready check failed","request_id":"down-ready","err":"store: ping: failed to connect to `user=ask database=ask`:\n\t[::1]:55432 (localhost): dial error: dial tcp [::1]:55432: connect: connection refused\n\t127.0.0.1:55432 (localhost): dial error: dial tcp 127.0.0.1:55432: connect: connection refused"}
+{"time":"2026-12-06T00:24:46.250518Z","level":"INFO","msg":"http request","request_id":"down-ready","method":"GET","path":"/ready","status":503,"duration_ms":0}
+{"time":"2026-12-06T00:24:46.261022Z","level":"ERROR","msg":"list news failed","request_id":"down-newslimi","err":"service: list news: store: list news: failed to connect to `user=ask database=ask`:\n\t[::1]:55432 (localhost): dial error: dial tcp [::1]:55432: connect: connection refused\n\t127.0.0.1:55432 (localhost): dial error: dial tcp 127.0.0.1:55432: connect: connection refused"}
+{"time":"2026-12-06T00:24:46.261054Z","level":"INFO","msg":"http request","request_id":"down-newslimi","method":"GET","path":"/news/","status":500,"duration_ms":0}
+{"time":"2026-12-06T00:24:46.270772Z","level":"ERROR","msg":"get daily brief failed","request_id":"down-dailybri","err":"service: daily brief: store: daily brief: failed to connect to `user=ask database=ask`:\n\t…(same cause)"}
+```
+
+  The `\n\t` in `err` are line breaks inside pgx's message: it tried every address `localhost` resolves to (IPv6 `[::1]` first, then IPv4). Print them as real line breaks with `jq -r 'select(.level != "INFO") | .err' /tmp/ask.log`. The password is never in these messages (pgx prints `user=` and `database=` only).
+- **At boot**, a database that is down stops the process in the first step that needs it. Real, with the database stopped:
+
+```
+{"time":"2026-12-06T00:24:49.847079Z","level":"INFO","msg":"service configured","port":8004,"log_level":"info"}
+{"time":"2026-12-06T00:24:49.848784Z","level":"ERROR","msg":"service failed","err":"store: migrate up: failed to initialize: failed to connect to `user=ask database=ask`:\n\t[::1]:55432 (localhost): dial error: dial tcp [::1]:55432: connect: connection refused\n\t…"}
+```
+
+  With `MIGRATE_ON_START=false` and the seed on, the seed's transaction is the first to connect: `"err":"store: begin: failed to connect to …"`. With both off the server **starts** (the pool is lazy), and only `/ready` and the read endpoints show the problem (checked: `http server started`, then `/ready` 503).
+- **Diagnosis:** the cause after the last prefix tells which: `connection refused` = nothing listens on that host/port (database stopped, wrong port: is it 55432?); `timeout` / `context deadline exceeded` = something accepts the connection but does not answer (database frozen, waking up, or a firewall); `password authentication failed` or `database "…" does not exist` = wrong URL (**Not verified**: these two were not provoked). Check the container: `docker compose ps db` (`Up … (healthy)`), and connect yourself with [psql](#inspecting-the-data-with-psql).
+- **Fix:** `docker compose up -d --wait db`. The running server recovers by itself; no restart is needed (checked: after `docker compose start db`, the next `/ready` was 200 and `/news/` 200 again), because the pool opens new connections on demand.
+
+##### An empty list is sent as `null`
+
+- **Symptom:** a parity failure `$: JSON type null, v1 has array` (or `$.items: …`, `$.risks: …`); in the browser, a widget crashes or shows "unavailable" because the frontend expects an array.
+- **Diagnosis:** Go has two empty slices: `nil` (encoded as `null`) and `[]T{}` (encoded as `[]`). A store that found no rows, or a mapper that started with `var out []T`, produces `nil`. Real check — `themeSummaryDTOs` changed from `out := make([]MarketThemeSummaryDTO, 0, len(themes))` to `var out []MarketThemeSummaryDTO`:
+
+```
+--- FAIL: TestListThemesEmpty (0.00s)
+    trends_test.go:71: GET /trends/ with []domain.Theme(nil) = 200 null, want 200 []
+    trends_test.go:71: GET /trends/ with []domain.Theme{} = 200 null, want 200 []
+```
+```
+    --- FAIL: TestContractParityWithDatabase/trends-list-empty (0.00s)
+        contract_integration_test.go:116: trends-list-empty: v2 differs from v1 (GET /trends/):
+              $: JSON type null, v1 has array
+```
+
+- **Fix:** every list that goes into a DTO passes through `nonNil(…)` (`internal/httpapi/dto.go`) or is built with `make([]T, 0, n)`. `TestMappersEncodeEmptyListsAndNulls` and `TestNilSliceWithoutNonNilEncodesNull` (`dto_test.go`) guard it. *Java comparison:* Jackson writes `null` for a null `List` and `[]` for an empty one; Go's surprise is that the zero value of a slice is the null one.
+
+##### Timestamp format mismatch
+
+- **Symptom:** parity lines `timestamp "2026-06-22T02:00:00Z" is not in the pinned layout …`; the frontend may parse the date but shows a different precision or zone.
+- **Diagnosis:** every API timestamp must be written as `domain.Timestamp` in the one pinned layout `2006-01-02T15:04:05.000000Z` (UTC, always six fraction digits, D-046). A DTO field typed `time.Time`, or a changed layout, writes Go's default RFC 3339 instead. Real check — `TimestampLayout` changed to `time.RFC3339` in `internal/domain/timestamp.go` (the message prints the layout currently in the code, here the broken one):
+
+```
+    --- FAIL: TestContractParityWithDatabase/news-list-default (0.00s)
+        contract_integration_test.go:116: news-list-default: v2 differs from v1 (GET /news/):
+              $.items[0].ai_analysis.analysis_at: timestamp "2026-06-22T02:15:00Z" is not in the pinned layout 2006-01-02T15:04:05Z07:00
+              $.items[0].published_at: timestamp "2026-06-22T02:00:00Z" is not in the pinned layout 2006-01-02T15:04:05Z07:00
+              …
+              $.last_updated: timestamp "2026-06-22T02:00:00Z" is not in the pinned layout 2006-01-02T15:04:05Z07:00
+```
+```
+--- FAIL: TestTimestampEncodesPinnedUTCLayout (0.00s)
+    --- FAIL: TestTimestampEncodesPinnedUTCLayout/whole_second_still_has_six_digits (0.00s)
+    …
+        timestamp_test.go:30: Marshal = "2026-06-22T03:00:00Z", want "2026-06-22T03:00:00.500000Z"
+```
+
+  When the format is right but the **instant** differs (`instant 2026-06-22T02:29:00.000000Z, v1 2026-06-22T02:30:00Z`), the clock or the data is wrong, not the format.
+- **Fix:** DTO fields are `domain.Timestamp` (`domain.NewTimestamp(t)`), never `time.Time`; `TestDTOFieldsMirrorV1Models` (`dto_test.go`) refuses `time.Time` fields. Never change `TimestampLayout`.
+
+##### The brief shows the wrong day (UTC vs Bangkok)
+
+- **Symptom:** between 00:00 and 07:00 Bangkok time (17:00–24:00 UTC) the home page shows yesterday's brief as "today" (no fallback label), or "No daily brief available" although today's brief exists; after 07:00 everything looks right again. The parity test does **not** catch it: the fixtures were recorded at 10:00 Bangkok, when both dates agree.
+- **Diagnosis:** "today" must be the Bangkok calendar date of the clock's instant (`service/brief.go` `bangkokDate`). Compare `bangkok_today` and `utc_today` in [query 3](#inspecting-the-data-with-psql), and the `brief_date`/`is_fallback` the endpoint returns: `curl -s localhost:8000/daily-brief/ | jq '{brief_date, is_fallback}'`. Real check — `bangkokDate` changed to `domain.DateOf(t.In(time.UTC))`:
+
+```
+--- FAIL: TestBriefTodayIsTheBangkokDate (0.00s)
+    --- FAIL: TestBriefTodayIsTheBangkokDate/2026-06-21T18:30:00Z (0.00s)
+        brief_test.go:76: store asked for 2026-06-20..2026-06-21, want 2026-06-21..2026-06-22
+        brief_test.go:79: service: daily brief: fake: not found
+--- FAIL: TestDailyBriefFallbackWithDatabase (0.20s)
+    --- FAIL: TestDailyBriefFallbackWithDatabase/01:30_Bangkok,_still_21_June_in_UTC:_today (0.03s)
+        contract_integration_test.go:332: GET /daily-brief/ = 404 {"detail":"No daily brief available"}, want 200 …"brief_date":"2026-06-22","is_fallback":false}
+```
+
+  To see the value live, break on `service.bangkokDate` and `stepout` (the Delve session in [How a read request flows](#how-a-read-request-flows-handler--service--store--sql)).
+- **Fix:** convert with `t.In(clock.Bangkok)` before taking the date; never use `time.Now()` or `.UTC()` for a calendar date. The tests above cover 17:00 UTC (Bangkok midnight), 18:30 UTC and the year change. Note that the **demo seed** dates its brief with the UTC date on purpose (v1 did), so with the seed a fallback before 07:00 Bangkok is expected, not this bug.
+
+##### 422 `loc` mismatch
+
+- **Symptom:** a parity line `$.detail[0].loc[0]: got "body", v1 "query"` (or a different second element, `loc[1]`, the field name). The frontend does not read 422 bodies, so the page looks normal; the difference matters for any other API client.
+- **Diagnosis:** v1 (FastAPI) puts where the bad input was in `loc`: `["query", "limit"]` for a query parameter, `["body", …]` for a JSON body. The parity harness compares a 422 on `loc` only (the `msg` wording may differ). v2 builds it in `writeValidationError(w, r, locQuery, ve)` (`respond.go`), called by each handler. Real check — `handleListNews` changed to pass `locBody`:
+
+```
+    --- FAIL: TestContractParityWithDatabase/news-list-limit-0 (0.00s)
+        contract_integration_test.go:116: news-list-limit-0: v2 differs from v1 (GET /news/?limit=0):
+              $.detail[0].loc[0]: got "body", v1 "query"
+```
+
+  plus the go-cmp failure of `TestListNewsValidationErrors` shown in [Parity tests](#parity-tests-reading-a-failure). 422s are not logged; find them by `"status":422` in the access lines.
+- **Fix:** pass `locQuery` for query parameters and `locBody` for request bodies (Epic 3 webhooks), with the field name exactly as v1 spells it (`domain.ValidationError` field names).
+
+##### A migration fails
+
+goose has no "dirty" state (unlike Flyway's failed row or golang-migrate's `dirty` flag): each migration runs in a transaction, so a failing one leaves **nothing** behind and the version stays at the last good one. A migration that cannot run in a transaction (for example `CREATE INDEX CONCURRENTLY`, marked `-- +goose NO TRANSACTION`) could leave partial changes; there is none today. **Not verified:** that case was not run.
+
+- **Symptom:** the process stops at boot right after `service configured`, exit code 1, the port never opens. Real (a scratch `00006_add_dbg_note.sql` with `ALTER TABLE news_items ADD COLUMN dbg_note text NOT NULL;`, built into a temporary binary and deleted):
+
+```
+{"time":"2026-12-06T00:19:04.658039Z","level":"INFO","msg":"service configured","port":8004,"log_level":"info"}
+{"time":"2026-12-06T00:19:04.671484Z","level":"ERROR","msg":"service failed","err":"store: migrate up: partial migration error (type:sql,version:6): ERROR: column \"dbg_note\" of relation \"news_items\" contains null values (SQLSTATE 23502)"}
+```
+
+- **Diagnosis:** the `err` names the migration (`version:6`) and PostgreSQL's reason with its SQLSTATE. `partial migration error` means "migrations before this one may have been applied in this run"; this one was not. Confirm:
+
+```
+$ <scratch binary> migrate status          (right after the failed start; last two lines)
+{"time":"2026-12-06T00:36:04.579675Z","level":"INFO","msg":"migration","migration":"00006_add_dbg_note.sql","state":"pending"}
+{"time":"2026-12-06T00:36:04.579677Z","level":"INFO","msg":"migration status","db_version":5,"pending":1}
+```
+
+  (With your own build: `go run ./cmd/ask migrate status`.) In psql, `SELECT max(version_id) FROM goose_db_version WHERE is_applied` → `5`, and the column is absent from `information_schema.columns` (`count` 0).
+- **Fix:** correct the migration file (it was never applied, so changing it is allowed) and start again. Here: add a default or fill the column first, e.g. `ADD COLUMN dbg_note text NOT NULL DEFAULT ''`. Test a new migration with `make test-integration` (it runs up → down → up on `ask_test`) before starting the dev server. If a migration was applied somewhere and is wrong, never edit it: add a new one.
+
+##### The migration lock is held
+
+- **Symptom:** the start hangs after `service configured` with no further line (`ask migrate up` / `status` print nothing at all while they wait: they never log `service configured`), and after **5 minutes** stops:
+
+```
+{"time":"2026-12-06T00:24:11.314685Z","level":"ERROR","msg":"service failed","err":"store: migrate up: failed to initialize: failed to acquire lock"}
+```
+
+  (`ask migrate up` with one migration pending while a `psql` session held the lock; `time` reported `5:01.92 total`, exit code 1.) With nothing pending the wait is the same but the text is `"err":"store: migrate version: failed to acquire lock"` (also real, `5:00.66 total`): goose found nothing to apply, and the version read that follows needs the lock too.
+
+- **Diagnosis:** another session holds goose's advisory lock `4097083626`: usually a second instance migrating at the same moment (then the wait ends by itself within seconds), or a crashed/hung migration whose connection is still open. See who holds it:
+
+```bash
+docker compose exec -T db psql -U ask -d ask -c "SELECT l.pid, a.application_name, a.state, now() - a.query_start AS running_for, left(a.query, 40) AS query FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE l.locktype = 'advisory' AND l.granted"
+```
+```
+ pid | application_name | state  |   running_for   |       query
+-----+------------------+--------+-----------------+--------------------
+ 150 | psql             | active | 00:00:04.029373 | SELECT pg_sleep(6)
+(1 row)
+```
+
+  (Here a `psql` session that ran `SELECT pg_advisory_lock(4097083626)` to simulate it.) The waiting migrator shows up in `pg_stat_activity` as an idle connection whose last query is `SELECT pg_try_advisory_lock($1)`: goose polls once a second rather than queueing.
+- **Fix:** wait for the other migration to finish. If the holder is a dead or stuck session, end it with `SELECT pg_terminate_backend(<pid>);` ([shown above](#slow-or-stuck-queries) on a table-lock holder). The advisory lock is a **session** lock, so it disappears with the session: in this run, when the holding `psql` session ended, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'` dropped to `0`. On Neon, check that migrations use the direct URL (`DATABASE_URL_DIRECT`): through the pooler a session lock may be held by a pooled server connection that outlives the client (**Not verified**, DW-56 / Epic 8 runbook).
+
+##### Pool exhausted, slow or stuck queries
+
+- **Symptom:** requests take seconds, then the browser gives up; the log shows `/ready` 503 with `context deadline exceeded` and many 499s, while the database itself is up. Real (a `psql` session held `LOCK TABLE news_items IN ACCESS EXCLUSIVE MODE` for 25 s; five `curl --max-time 15 'localhost:8000/news/?limit=1'` requests and one `/ready` were sent):
+
+```
+{"time":"2026-12-06T00:14:46.502884Z","level":"WARN","msg":"ready check failed","request_id":"ready-busy","err":"store: ping: context deadline exceeded"}
+{"time":"2026-12-06T00:14:46.503009Z","level":"INFO","msg":"http request","request_id":"ready-busy","method":"GET","path":"/ready","status":503,"duration_ms":3001}
+{"time":"2026-12-06T00:14:56.49588Z","level":"INFO","msg":"request cancelled","request_id":"slow-2","err":"service: list news: store: list news: context canceled"}
+{"time":"2026-12-06T00:14:56.495933Z","level":"INFO","msg":"http request","request_id":"slow-2","method":"GET","path":"/news/","status":499,"duration_ms":15001}
+…(the same pair for slow-1, -3, -4, -5)
+```
+
+- **Diagnosis:** four requests took all **4** pool connections and waited on the table lock; the fifth request and `/ready` waited for a free connection. `/ready` gave up after its 3 s (`store: ping: context deadline exceeded` — it was still waiting for a free connection); the others waited until curl gave up at 15 s (499, `context canceled`), because read handlers have no deadline of their own (DW-43). Distinguish:
+  - `Lock` in `wait_event_type` for `-- name: …` rows in [`pg_stat_activity`](#slow-or-stuck-queries) → blocked by another session's lock: find and end the blocker.
+  - Long `active` rows without a lock wait → a slow query: `EXPLAIN (ANALYZE)` it ([psql section](#inspecting-the-data-with-psql)).
+  - Few or no rows for our service but requests still waiting → connections are held somewhere in Go (a long transaction, or a `rows` not closed); use Delve's `goroutines -with user` to find handlers stuck in `pgxpool` (**Not verified**: no such leak exists to reproduce).
+- **Fix:** end the blocker (`pg_cancel_backend` / `pg_terminate_backend`), fix the slow query, or keep transactions short. Do not just raise `maxConns`: Neon's free tier has a small connection limit, and 4 was chosen for it (D-022, D-048).
+
+##### Neon cold start timeout
+
+Neon suspends an idle database; the first connection then waits a few seconds while it wakes. The pool's `ConnectTimeout` is **10 s** to cover that, while `/ready` gives up after **3 s**.
+
+- **Symptom (expected):** the first `/ready` after a quiet period answers 503 with `context deadline exceeded`, and the next one 200; the first page load is slow but succeeds. A boot that hits a sleeping database waits up to 10 s per connection attempt in the migration step.
+- **Simulation (local, real):** `docker compose pause db` freezes the database so connections hang like a sleeping one:
+
+```
+{"time":"2026-12-06T00:25:03.724053Z","level":"WARN","msg":"ready check failed","request_id":"paused-ready","err":"store: ping: timeout: context deadline exceeded"}
+{"time":"2026-12-06T00:25:03.724117Z","level":"INFO","msg":"http request","request_id":"paused-ready","method":"GET","path":"/ready","status":503,"duration_ms":3001}
+{"time":"2026-12-06T00:25:13.733559Z","level":"ERROR","msg":"list news failed","request_id":"paused-news","err":"service: list news: store: list news: failed to connect to `user=ask database=ask`:\n\t[::1]:55432 (localhost): dial error: dial tcp [::1]:55432: connect: connection refused\n\t127.0.0.1:55432 (localhost): failed to receive message: timeout: context deadline exceeded"}
+{"time":"2026-12-06T00:25:13.733608Z","level":"INFO","msg":"http request","request_id":"paused-news","method":"GET","path":"/news/","status":500,"duration_ms":10001}
+{"time":"2026-12-06T00:25:13.797508Z","level":"INFO","msg":"http request","request_id":"unpaused-ready","method":"GET","path":"/ready","status":200,"duration_ms":4}
+```
+
+  `/ready` gave up after its own 3 s (`duration_ms` 3001; in another run the text was `store: ping: context deadline exceeded`, without `timeout:` — it depends on which step pgx was in when the 3 s ran out); `GET /news/` waited the full **10 s** connect timeout (`duration_ms` 10001, `failed to receive message: timeout`) and answered 500. After `docker compose unpause db`, the next `/ready` was 200 in 4 ms. If Neon wakes up within 10 s, the page request succeeds slowly while `/ready` may already have reported 503 (**Not verified** on Neon).
+
+- **Diagnosis:** a 503 or 500 whose cause ends in `timeout` / `context deadline exceeded` (not `connection refused`) while the database is otherwise fine, and only after a quiet period; the next request succeeds.
+- **Fix / what to do:** retry `/ready` once; a single 503 right after idle is normal, a steady one is not (then see [database down](#the-database-is-down-or-unreachable)). Never point the hosting health check at `/ready` (it would keep Neon awake, DW-27). **Not verified:** real Neon wake-up times and messages; Neon is set up in Epic 8 (Story 8.2), and its runbook will add the real lines (DW-56).
+
+##### `SEED_DEMO_DATA` accidentally true
+
+- **Symptom:** the feed shows v1's five demo articles (`news-001` … `news-005`, "เฟดส่งสัญญาณลดดอกเบี้ย…") on top, with fresh timestamps after every restart; the brief is v1's demo brief; `/market/overview` answers 200 where it should be 404.
+- **Diagnosis:** the boot log has the line (real):
+
+```bash
+jq -c 'select(.msg == "demo data seeded")' /tmp/ask.log
+```
+```
+{"time":"2026-12-06T00:13:33.939517Z","level":"INFO","msg":"demo data seeded"}
+```
+
+  and the rows are there:
+
+```bash
+docker compose exec -T db psql -U ask -d ask <<'SQL'
+SELECT 'news_items' AS tbl, count(*) FROM news_items WHERE id IN ('news-001','news-002','news-003','news-004','news-005')
+UNION ALL SELECT 'ai_analyses (seed)', count(*) FROM ai_analyses WHERE news_id IN ('news-001','news-002','news-003','news-004','news-005')
+UNION ALL SELECT 'daily_briefs (model IS NULL)', count(*) FROM daily_briefs WHERE model IS NULL
+UNION ALL SELECT 'market_snapshot', count(*) FROM market_snapshot;
+SQL
+```
+```
+             tbl              | count
+------------------------------+-------
+ news_items                   |     5
+ ai_analyses (seed)           |     5
+ daily_briefs (model IS NULL) |     1
+ market_snapshot              |     1
+(4 rows)
+```
+
+  Check where the value comes from: `.env` (which `make run` reads and which wins over the shell) and `echo "$SEED_DEMO_DATA"`. The default is `false`, so in production it can only come from the host's settings.
+- **Fix:** set `SEED_DEMO_DATA=false` (or remove it), restart, then delete the demo rows — they are not removed by turning the flag off:
+
+```bash
+docker compose exec -T db psql -U ask -d ask <<'SQL'
+BEGIN;
+DELETE FROM news_items WHERE id IN ('news-001','news-002','news-003','news-004','news-005');
+DELETE FROM daily_briefs WHERE model IS NULL;
+DELETE FROM market_snapshot WHERE id = 1;
+COMMIT;
+SQL
+```
+```
+BEGIN
+DELETE 5
+DELETE 1
+DELETE 1
+COMMIT
+```
+
+  Their analyses and theme links go with the articles (`ON DELETE CASCADE`). `daily_briefs WHERE model IS NULL` matches only seed rows because v2 has no brief webhook (D-047) and the brief job always sets `model`; `market_snapshot` is only written by the seed until a provider exists. After the restart without the seed and this delete (real): the boot log had no `demo data seeded` line, `/news/` listed only `["dbg-no-analysis"]`, `/daily-brief/` and `/market/snapshot` answered 404 (`No daily brief available`, `No market snapshot available`), and `/market/overview` 404 `No market overview available`.
+
+  The seed only ever writes the ids `news-001` … `news-005` (production ids are UUIDs), so it cannot overwrite real articles (D-183); the snapshot row it writes is shared, and no provider writes it yet (DW-50).
+
+##### A parity test fails
+
+Symptom, diagnosis and fix are in [Parity tests: reading a failure](#parity-tests-reading-a-failure): how to read the harness lines and a go-cmp `(-want +got)` diff, with the line-to-cause table.
+
+##### Database tests fail with `TEST_DATABASE_URL is not set`
+
+Start the compose database and run `make test-integration`, or set the variable as in [section 4](#build-tags). The test database is `ask_test`; the integration tests drop and recreate its tables, never touch `ask`.
+
+<!-- Next chapter: Epic 3 — written in the last story of Epic 3 (D-031). -->

@@ -32,6 +32,40 @@ npm run dev
 
 App at `http://localhost:3000`
 
+## Run the frontend against backend-go
+
+The v2 Go service ([`backend-go/`](../backend-go/README.md); needs Go, `make` and Docker) serves the same HTTP contract on the same port, so the frontend runs against it unchanged. Stop the v1 backend first (both use port 8000).
+
+Terminal 1, from the repo root:
+
+```bash
+cd backend-go
+docker compose up -d --wait db    # local PostgreSQL on localhost:55432, waits until it is healthy
+[ -f .env ] || cp .env.example .env   # local-only values, SEED_DEMO_DATA=true; keeps an existing .env
+make run                          # migrates, seeds the demo data, serves on :8000 (stays in the foreground)
+```
+
+Terminal 2, from the repo root, once the backend is up:
+
+```bash
+cd frontend
+npm install                       # first time only
+rm -rf .next/cache/fetch-cache    # drop data cached from another backend
+NEXT_PUBLIC_API_URL=http://localhost:8000 npm run build && npm run start
+```
+
+- `NEXT_PUBLIC_API_URL` is inlined at **build time**: after pointing it at another backend, rebuild (`npm run dev` picks it up on restart). A variable set in the shell overrides `frontend/.env.local`.
+- Start the backend before `npm run build`: Home and `/trends` are prerendered during the build with data from the API.
+- Switching between v1 and v2: stop the frontend, delete `frontend/.next/cache/fetch-cache`, then start it again (and rebuild for a production build). The cache is kept on disk across restarts and builds; without the delete, the first request can show data cached from the other backend (`revalidate: 60` serves stale data, then refreshes).
+- Expected with the demo seed: Home shows the brief, five articles and the market widget; the sector heatmap is hidden (no sectors until a provider pushes them); the Trends widget on Home says "No active themes today." and `/trends` says "No active themes right now. Themes refresh daily." (no themes are seeded). The same as v1. The demo brief is dated with the UTC date at startup, so after the UTC date changes restart `make run` to refresh it.
+- To see "Analysis in progress" on a detail page you need an article with no analysis published in the last 24 h. The seed has none; add one to the local database (from `backend-go/`; running it again resets the article to "now"):
+
+```bash
+docker compose exec -T db psql -U ask -d ask -c "INSERT INTO news_items (id, headline, source, source_url, content, content_hash, category, published_at) VALUES ('e2e-no-analysis', 'Article without analysis', 'Local test', 'https://example.invalid/e2e', 'Body.', encode(sha256(convert_to('Body.', 'UTF8')), 'hex'), 'หุ้นไทย', now()) ON CONFLICT (id) DO UPDATE SET published_at = now();"
+```
+
+Then open `http://localhost:3000/news/e2e-no-analysis`. Lists (Home, `/news`) show it, as a sixth article, after their 60-second cache expires and the page is reloaded. `docker compose down -v` removes all local data (the `ask` and `ask_test` databases).
+
 ## Tests
 
 ```bash
