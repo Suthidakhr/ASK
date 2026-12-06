@@ -2,7 +2,7 @@
 
 This guide is for debugging `backend-go/` on your own. It assumes you know Java and Spring well and are new to Go. Sections 1–6 cover the basics that do not change. Section 7 has one chapter per v2 epic. The last story of each epic adds its chapter (D-031).
 
-**How this guide was checked.** Every command, log line and error message below was produced by running it on 2026-12-05 (sections 1–6 and Epic 1) or 2026-12-06 (the Epic 2 and Epic 3 chapters, against the `postgres:18` compose database; the few earlier runs the Epic 2 chapter quotes from Stories 2.1–2.6 are labelled with their date where they appear) with Go 1.27.4 on macOS on Apple silicon and Delve 1.27.2, and pasted from the real output. Timestamps, generated request ids, temporary paths and memory addresses change on every run. Long local paths are shortened: `$GOROOT/src/` stands for the Go standard library, `$GOMODCACHE/` for the module cache, and `backend-go/…` for this repository; the local user name is replaced by `<user>`. Anything that could not be run is marked **Not verified**.
+**How this guide was checked.** Every command, log line and error message below was produced by running it on 2026-12-05 (sections 1–6 and Epic 1) or 2026-12-06 (the Epic 2, Epic 3 and Epic 4 chapters, against the `postgres:18` compose database — Epic 4 on scratch databases, see its own note; the few earlier runs the Epic 2 chapter quotes from Stories 2.1–2.6 are labelled with their date where they appear) with Go 1.27.4 on macOS on Apple silicon and Delve 1.27.2, and pasted from the real output. Timestamps, generated request ids, temporary paths and memory addresses change on every run. Long local paths are shortened: `$GOROOT/src/` stands for the Go standard library, `$GOMODCACHE/` for the module cache, and `backend-go/…` for this repository; the local user name is replaced by `<user>`. Anything that could not be run is marked **Not verified**.
 
 All commands run from `backend-go/` unless a step says otherwise.
 
@@ -18,6 +18,7 @@ All commands run from `backend-go/` unless a step says otherwise.
    - [Epic 1 — Go service foundation](#epic-1--go-service-foundation)
    - [Epic 2 — Read path and database](#epic-2--read-path-and-database)
    - [Epic 3 — Webhooks](#epic-3--webhooks)
+   - [Epic 4 — Job queue and scheduler](#epic-4--job-queue-and-scheduler)
 
 ---
 
@@ -101,10 +102,15 @@ A second Ctrl-C during those 20 seconds kills the process immediately. If reques
 | `DATABASE_URL_DIRECT` | **required** | PostgreSQL URL used only by migrations (Neon: unpooled endpoint). Locally the same as `DATABASE_URL` |
 | `MIGRATE_ON_START` | `true` | `true` or `false` (any letter case) |
 | `NEWS_RETENTION_DAYS` | `7` | an integer from 1 to 3650 (days of 24 h that `GET /news/` looks back) |
-| `SEED_DEMO_DATA` | `false` | `true` or `false` (any letter case); `true` writes the demo articles at every start |
+| `SEED_DEMO_DATA` | `false` | `true` or `false` (any letter case); `true` writes the demo articles at every start and registers the dev-only `noop` job kind (Story 4.7) |
 | `WEBHOOK_TOKEN` | *(unset)* | unset/blank, or at least 32 visible ASCII characters without spaces; unset → the two webhooks are not registered (404). Local tests: a throwaway `openssl rand -hex 32`, never committed |
 | `INTERNAL_TOKEN` | *(unset)* | same rules, for `/internal/*` (Epic 4) |
 | `TRUSTED_PROXY_HEADER` | *(unset)* | an HTTP header name (stored in canonical form, e.g. `fly-client-ip` → `Fly-Client-Ip`); `X-Forwarded-For` uses its right-most entry. Unset → the TCP peer address is the client IP of the machine-route rate limit |
+| `JOB_MAX_DEFERRALS` | `50` | an integer from 1 to 1000; the deferral that reaches this count (by default the 50th) marks the job `dead`, outcome `deferral_limit` (Epic 4) |
+| `ANALYSIS_CONCURRENCY` | `2` | an integer from 1 to 4: analysis-lane workers = Claude calls in parallel (the default lane always has 1 worker); anything else fails the boot (Epic 4) |
+| `SCHEDULER_ENABLED` | `true` | `true` or `false` (any letter case): run the scheduler's minute loop; `false` = no schedule fires, operate manually through `POST /internal/tick` (Story 4.6); anything else fails the boot (Epic 4) |
+| `TICK_MAX_JOBS` | `20` | Integer 1–1000: `POST /internal/tick` stops waiting after this many job results (`stopped_by: max_jobs`); anything else fails the boot (Epic 4) |
+| `TICK_MAX_SECONDS` | `240` | Integer 1–600: `POST /internal/tick` stops waiting after this many seconds (`stopped_by: max_seconds`); callers need an HTTP timeout ≥ this + 15 s; anything else fails the boot (Epic 4) |
 
 An unset or empty variable uses the default; a missing required variable stops the process (`config: DATABASE_URL: required, not set`). An invalid value stops the process at boot with one line that names the variable (see [config errors](#config-errors-at-boot)); for the database URLs the value itself is never printed. The token errors never print the value either (`config: WEBHOOK_TOKEN: must be at least 32 characters (value not shown)`). Later epics add more variables (Claude); their rows go into this table.
 
@@ -169,7 +175,10 @@ Standard keys (defined once in `internal/logx/logx.go`; always use the constants
 | `port`, `log_level`, `addr` | Epic 1 | boot lines only |
 | `applied`, `db_version`, `migration`, `state`, `pending` | Epic 2 | migration lines at boot and from `ask migrate up` / `status` ([Epic 2 chapter](#migrations)) |
 | `client_ip` | Epic 3 (machine routes) | the rate-limit key of a request refused on a machine route (`auth rejected: …`, `rate limited`): the IP from `TRUSTED_PROXY_HEADER`, else the TCP peer |
-| `job_id`, `job_kind`, `lane`, `attempt`, `outcome`, `schedule` | Epic 4 (job queue) | one background job |
+| `job_id`, `job_kind`, `lane`, `attempt`, `outcome`, `schedule` | Epic 4 (job queue) | one background job; `job_id` is a JSON **number**; `attempt` is the run number (`attempts + 1`), except at boot recovery ([Epic 4 log lines](#the-log-lines-1)) |
+| `workers`, `next_run_at` | Epic 4 (job queue) | `lane started` (workers of the lane); `lane timer armed` (when the lane timer fires, UTC) |
+| `slot`, `last_slot`, `next_slot`, `catch_up`, `schedules` | Epic 4 (scheduler) | a schedule's slot in UTC; `last_slot` `null` = never ran; `catch_up` `true` = earlier missed slots were skipped; `schedules` = how many are registered |
+| `purged_themes`, `purged_news`, `purged_jobs` | Epic 4 (housekeeping) | rows deleted by the daily purge, per table |
 | `news_id` | Epic 3 (webhooks), Epic 5 (pipeline) | one news article: the article a webhook created, matched as a duplicate or attached an analysis to; later its way through ingest → analysis |
 | `source` | Epic 5 (pipeline) | the source of an article or analysis in pipeline lines |
 | `model`, `input_tokens`, `output_tokens`, `cost_usd` | Epic 6 (Claude) | one Claude call |
@@ -233,11 +242,11 @@ jq -r '[.time, .level, .msg, (.request_id // "-"), (.path // "-"), (.status // "
 jq -r 'select(.msg == "panic recovered") | .stack' /tmp/ask.log
 ```
 
-Follow an article the same way with `news_id` (since Epic 3, [webhook lines](#following-one-request_id)), and from Epic 4 a job with `job_id` (no line has it yet):
+Follow an article the same way with `news_id` (since Epic 3, [webhook lines](#following-one-request_id)), and a job with `job_id` (since Epic 4, [following one job](#following-one-job)). `news_id` is a string, `job_id` a **number** — `select(.job_id == "5")` matches nothing:
 
 ```bash
 jq -c 'select(.news_id == "<id>")' /tmp/ask.log
-jq -c 'select(.job_id == "<id>")' /tmp/ask.log
+jq -c 'select(.job_id == 5)' /tmp/ask.log
 ```
 
 If the input mixes JSON with other lines (for example `make run 2>&1`), make `jq` skip the non-JSON lines:
@@ -534,7 +543,7 @@ A **panic** is Go's crash: a nil pointer, an index out of range, a write to a ni
 | inside an HTTP handler (anything below the recover middleware) | recovered: one `panic recovered` ERROR line with the stack, the client gets 500, the server keeps running ([Epic 1 chapter](#provoke-and-read-a-recovered-panic)) |
 | in any other goroutine (a background worker, a goroutine started by a handler, `main`) | **the whole process exits** with code 2 and prints the stack to stderr |
 
-So every goroutine you start must handle its own panics. The job queue (Epic 4) will have its own recover wrapper.
+So every goroutine you start must handle its own panics. The job queue has its own recover wrapper around each job (`jobs.(*Runner).call`): a panicking handler logs ERROR `job handler panicked` with its `stack`, and the job is retried ([the worker loop](#the-worker-loop)).
 
 ### An unrecovered panic
 
@@ -634,7 +643,7 @@ defer 1
 
 ### Goroutine leaks and `context.Context`
 
-A goroutine that waits forever (on a channel nobody writes, or a request with no timeout) is never collected. It keeps its memory and shows up in every goroutine dump. The rule in this code base: every I/O function takes `ctx context.Context` as its first parameter and returns when `ctx.Done()` closes, and only `main`/the server/the worker pool start goroutines. To find a leak, use `goroutines -with user` in Delve, or count goroutines before and after in a test. *Java comparison:* `ctx` is a cancellation signal plus a deadline, like a `Future` you can cancel; but unlike `cancel(true)` it never interrupts anything, so the callee must check `ctx.Done()` itself.
+A goroutine that waits forever (on a channel nobody writes, or a request with no timeout) is never collected. It keeps its memory and shows up in every goroutine dump. The rule in this code base: every I/O function takes `ctx context.Context` as its first parameter and returns when `ctx.Done()` closes, and only `main`/the server/the worker pool start goroutines. To find a leak, use `goroutines -with user` in Delve, or count goroutines before and after in a test; the Epic 4 chapter has a real [goroutine inventory and a before/after check](#goroutine-dumps-sigquit-and-delve). *Java comparison:* `ctx` is a cancellation signal plus a deadline, like a `Future` you can cancel; but unlike `cancel(true)` it never interrupts anything, so the callee must check `ctx.Done()` itself.
 
 ### Loop variables are per-iteration since Go 1.22
 
@@ -1093,7 +1102,7 @@ The database listens on `localhost:55432`, never 5432, so it cannot collide with
 config → logger → migrations (DATABASE_URL_DIRECT) → pool (DATABASE_URL) → demo seed (SEED_DEMO_DATA=true only) → services → listen
 ```
 
-So a migration problem stops the process **before** the port opens (`service failed`, exit 1), and a database that is down at boot is found by the migration step (with `MIGRATE_ON_START=false`: by the seed, or, with the seed off too, only by the first request — see [database down](#the-database-is-down-or-unreachable)). With `MIGRATE_ON_START=false` the line `migrations applied` becomes `migrations skipped`. Real boot with migrations skipped and the seed on:
+So a migration problem stops the process **before** the port opens (`service failed`, exit 1), and a database that is down at boot is found by the migration step (with `MIGRATE_ON_START=false`: by the job queue's boot recovery, which runs before the seed — since Story 4.3, D-297 — see [database down](#the-database-is-down-or-unreachable)). With `MIGRATE_ON_START=false` the line `migrations applied` becomes `migrations skipped`. Real boot with migrations skipped and the seed on:
 
 ```
 {"time":"2026-12-06T00:13:33.924198Z","level":"INFO","msg":"service configured","port":8000,"log_level":"info"}
@@ -1249,7 +1258,7 @@ err := s.WithTx(ctx, func(tx store.Tx) error {
 
 *Java comparison:* `WithTx` is `TransactionTemplate.execute(…)`, and `AfterCommit` is `TransactionSynchronization.afterCommit()` registered through `TransactionSynchronizationManager.registerSynchronization` — the hook runs only if the commit succeeded, never on rollback.
 
-Today only the demo seed (`SeedDemo`: news, analyses, brief and snapshot in one transaction) and the test helpers use `WithTx`; no code registers an `AfterCommit` hook yet. The tests `TestWithTx*` (`internal/store/tx_test.go`, tag `integration`) show commit, rollback, panic and hook order. Known edge cases (COMMIT on a cancelled context, nested `WithTx` with only 4 connections) are recorded in DW-29 for the first story that registers hooks.
+`WithTx` is used by the demo seed (`SeedDemo`: news, analyses, brief and snapshot in one transaction), the webhooks (Epic 3), the scheduler's slot write and the housekeeping purge (Epic 4). Since Epic 4 one caller registers an `AfterCommit` hook: `jobs.(*Queue).Enqueue`, which wakes the job's lane after COMMIT ([post-commit notify](#post-commit-notify-why-a-lane-wakes-only-after-commit); when it does not fire: [post-commit hook not firing](#post-commit-hook-not-firing)). The tests `TestWithTx*` (`internal/store/tx_test.go`, tag `integration`) show commit, rollback, panic and hook order. COMMIT and ROLLBACK run on a context detached from the caller's cancellation, bounded by 10 s (D-260, `TestWithTxCommitsAfterCallerCancel`); never call `WithTx` inside `fn` (the pool has 4 connections).
 
 #### Migrations
 
@@ -1760,7 +1769,7 @@ Each entry: **symptom** → **diagnosis** → **fix**. Every output was produced
 {"time":"2026-12-06T00:24:49.848784Z","level":"ERROR","msg":"service failed","err":"store: migrate up: failed to initialize: failed to connect to `user=ask database=ask`:\n\t[::1]:55432 (localhost): dial error: dial tcp [::1]:55432: connect: connection refused\n\t…"}
 ```
 
-  With `MIGRATE_ON_START=false` and the seed on, the seed's transaction is the first to connect: `"err":"store: begin: failed to connect to …"`. With both off the server **starts** (the pool is lazy), and only `/ready` and the read endpoints show the problem (checked: `http server started`, then `/ready` 503).
+  With `MIGRATE_ON_START=false` the job queue's boot recovery is the first to connect (Story 4.3, D-297), seed on or off: `"err":"jobs: boot recovery: store: recover running jobs: failed to connect to …"`, exit 1, no listener. A database that goes away **after** boot is shown by `/ready` 503 and the read endpoints.
 - **Diagnosis:** the cause after the last prefix tells which: `connection refused` = nothing listens on that host/port (database stopped, wrong port: is it 55432?); `timeout` / `context deadline exceeded` = something accepts the connection but does not answer (database frozen, waking up, or a firewall); `password authentication failed` or `database "…" does not exist` = wrong URL (**Not verified**: these two were not provoked). Check the container: `docker compose ps db` (`Up … (healthy)`), and connect yourself with [psql](#inspecting-the-data-with-psql).
 - **Fix:** `docker compose up -d --wait db`. The running server recovers by itself; no restart is needed (checked: after `docker compose start db`, the next `/ready` was 200 and `/news/` 200 again), because the pool opens new connections on demand.
 
@@ -1924,7 +1933,7 @@ Neon suspends an idle database; the first connection then waits a few seconds wh
 
 ##### `SEED_DEMO_DATA` accidentally true
 
-- **Symptom:** the feed shows v1's five demo articles (`news-001` … `news-005`, "เฟดส่งสัญญาณลดดอกเบี้ย…") on top, with fresh timestamps after every restart; the brief is v1's demo brief; `/market/overview` answers 200 where it should be 404.
+- **Symptom:** the feed shows v1's five demo articles (`news-001` … `news-005`, "เฟดส่งสัญญาณลดดอกเบี้ย…") on top, with fresh timestamps after every restart; the brief is v1's demo brief; `/market/overview` answers 200 where it should be 404. The dev-only `noop` job kind is also registered (Story 4.7), so a `noop` row inserted by hand in production would **run** instead of dying with `jobs: no handler registered for kind "noop"`.
 - **Diagnosis:** the boot log has the line (real):
 
 ```bash
@@ -2015,7 +2024,7 @@ Without `WEBHOOK_TOKEN` the two routes **do not exist**: they answer 404 like an
 {"time":"2026-12-06T02:21:31.60306Z","level":"INFO","msg":"http server started","addr":"[::]:8765"}
 ```
 
-With the token, the `webhook routes disabled` line is absent (the `internal routes disabled` line stays until you set `INTERNAL_TOKEN`, Epic 4).
+With the token, the `webhook routes disabled` line is absent (the `internal routes disabled` line stays until you set `INTERNAL_TOKEN`, [Epic 4](#operator-endpoints-internaltick-and-internalstats)).
 
 Set a local throwaway token in `.env` (git-ignored; never commit a token, and never reuse a deployed one locally), then give the **same** value to your shell for `curl`:
 
@@ -2057,7 +2066,7 @@ What the order means in practice:
 - **The limit runs before the token check.** Every call counts against the bucket, also one with a wrong or missing token, so guessing tokens is throttled too. A 401 therefore uses up the bucket as fast as a 200.
 - **An unauthenticated body is never read.** A 2 MiB body without a token gets 401, not 413 (real: `big-noauth 401`).
 - **The router decides 404/405 before the guard.** With the token set, `GET /webhooks/news-ingest` answers 405 `{"detail":"Method Not Allowed"}` with `Allow: POST` and no auth check. A typo (`/webhooks/news_ingest`), a trailing slash (`/webhooks/news-ingest/`) and v1's dropped webhooks (`/webhooks/daily-brief`, …) answer 404 `{"detail":"Not Found"}` even with a valid token (all three real).
-- **One bucket per client IP for all machine routes:** both webhooks share it (and `/internal/*` will, Epic 4). `Content-Type` is not checked: a body sent with curl's default form type is decoded as JSON all the same.
+- **One bucket per client IP for all machine routes:** both webhooks share it, and so do `/internal/tick` and `/internal/stats` ([Epic 4](#operator-endpoints-internaltick-and-internalstats)). `Content-Type` is not checked: a body sent with curl's default form type is decoded as JSON all the same.
 
 Where to put a breakpoint ([Delve](#debug-the-server)): `internal/httpapi/machine.go:89` (`ip := clientIP(…)`, first line of the guard, every machine call) for 401/429; `internal/httpapi/webhooks.go:37` (news-ingest) or `:111` (ai-analysis), the decode call, for 422; `service.(*News).Ingest` / `service.(*News).AttachAnalysis` for the database part. **Not verified:** these breakpoints were not run in Delve for this chapter (the line numbers are from the code on 2026-12-06 and move when the file changes).
 
@@ -2567,4 +2576,1148 @@ COMMIT
 
 Afterwards `SELECT count(*) FROM ai_analyses WHERE news_id NOT LIKE 'news-%'` returned `0`: the analyses were deleted by the cascade. Use your own URL prefix for test data so that one `LIKE` finds all of it; never run this kind of delete against production without the `SELECT` first.
 
-<!-- Next chapter: Epic 4 — written in the last story of Epic 4 (D-031). -->
+### Epic 4 — Job queue and scheduler
+
+Epic 4 added the background half of the service: a durable job queue stored in PostgreSQL (the `jobs` table), two worker lanes (`default` and `analysis`), an in-process scheduler with Bangkok-time schedules (`schedule_runs`), the daily `housekeeping` purge, the operator endpoints `POST /internal/tick` and `GET /internal/stats`, and the dev-only `noop` job kind. Open this chapter when a job did not run, ran twice, is stuck, or when an article vanished. The question it answers is **"why didn't this job run?"**: the [triage](#triage-why-didnt-this-job-run) at the start of the failure catalogue is the shortest path.
+
+**How this chapter was checked.** Every command, log line, status, body, SQL result and goroutine dump below comes from runs on 2026-12-06 with Go 1.27.4 and Delve 1.27.2 on macOS (Apple silicon), against the compose `postgres:18` (host port 55432). Everything that writes, locks, kills or purges ran on the **scratch** database `ask_walkthrough` created by [README walkthrough step 0](../backend-go/README.md#queue-walkthrough-dev-only-story-47), with the built binary on **port 8765** and `LOG_LEVEL=debug`, `SEED_DEMO_DATA=true`, `SCHEDULER_ENABLED=false` (unless a step says otherwise); raw `curl` commands are shown with your dev server's `localhost:8000`. The integration-test example ran on a second scratch database, `ask_guide48_test`. Your dev database `ask` was not touched (its row counts were the same before and after). `INTERNAL_TOKEN` and `WEBHOOK_TOKEN` were throwaway `openssl rand -hex 32` values that lived only in the shell of each run. Job ids, request ids, times and the random retry delays change on every run. Long paths are shortened as in the rest of this guide (`$GOROOT/src/`, `$GOMODCACHE/`, `<user>`). Anything that could not be run is marked **Not verified**.
+
+The README walkthrough (`backend-go/README.md`, *Queue walkthrough*) shows the queue's patterns step by step — schedule → job → retry → dead → re-queue, a crash and its recovery. This chapter does not repeat it: it explains how the parts work and how to find out what went wrong.
+
+#### What exists after Epic 4
+
+New since Epic 3:
+
+| Package / file | Role |
+|---|---|
+| `cmd/ask/main.go` | wiring: boot order (migrate → pool → **boot recovery** → seed → handler registry → lane runners → scheduler load → HTTP → workers → scheduler loop) and the shutdown sequence, steps (1)–(4) in comments |
+| `internal/jobs/queue.go` | `Queue`: `Enqueue` (insert in the caller's transaction, wake the lane after COMMIT), `Finish` (write a handler's result), `Recover` (boot recovery), `Notify` / `Notified` |
+| `internal/jobs/lane.go` | `Runner`: the workers of one lane (`work` → `drain` → `runJob` → `call` → `finish`), the broadcast `notifier`, the DB-armed `laneTimer`, the shutdown grace |
+| `internal/jobs/drain.go` | `NotifyAll`, `WaitIdle` and `Finished`: how `POST /internal/tick` knows the lanes are idle without polling the database |
+| `internal/jobs/result.go`, `backoff.go` | the result values (`Done`, `Retry`, `RetryWith`, `Defer`, `Permanent`), the transition table to the row, full-jitter backoff (30 s doubling, cap 30 min) |
+| `internal/jobs/payloads.go`, `registry.go` | job kinds, lanes, timeouts, max attempts, idempotency keys, payloads; the kind → handler map |
+| `internal/scheduler/schedule.go`, `scheduler.go` | typed Bangkok schedules (`DailyAt`, `Every`, `IntervalInWindow`); `Load`, `DueCheck` (one transaction per due slot), the minute loop `Run`, `Stop` |
+| `internal/pipeline/housekeeping.go`, `noop.go` | the job handlers: the daily purge; the dev-only `noop` (registered only with `SEED_DEMO_DATA=true`) |
+| `internal/service/tick.go`, `stats.go`, `housekeeping.go` | the tick (due-check → wake both lanes → wait), the stats figures, the purge in one transaction |
+| `internal/httpapi/internal.go` | the two operator handlers behind the machine guard (same rate limit and bearer check as the webhooks, with `INTERNAL_TOKEN`) |
+| `internal/store/jobs.go`, `schedule_runs.go`, `housekeeping.go`, `stats.go` + `queries/jobs.sql`, `schedule_runs.sql`, `housekeeping.sql` | the SQL: claim, next `run_at`, finish, recover, interrupt, stats; migration `00007_create_jobs_and_schedule_runs.sql` |
+| `internal/config` | `JOB_MAX_DEFERRALS`, `ANALYSIS_CONCURRENCY`, `SCHEDULER_ENABLED`, `TICK_MAX_JOBS`, `TICK_MAX_SECONDS` ([section 1](#environment-variables)) |
+
+The job kinds (`internal/jobs/payloads.go`):
+
+| Kind | Lane | Handler timeout | Max attempts | Idempotency key | Handler registered |
+|---|---|---|---|---|---|
+| `housekeeping` | `default` | 2 min | 3 | `date:<Bangkok date of the slot>` | yes (Story 4.5), schedule daily 03:30 Bangkok |
+| `noop` | `default` | 2 min | set by the hand-written row | set by the row (`walkthrough:<name>` in the README) | only with `SEED_DEMO_DATA=true`; `Enqueue` refuses it |
+| `ingest_news` | `default` | 5 min | 3 | `slot:<slot in RFC 3339 UTC>` | later (Story 5.3) |
+| `analyze_article` | `analysis` | 90 s | 5 | `news:<news_id>:prompt:<version>` | later (Story 6.4) |
+| `daily_brief`, `cluster_themes` | `default` | 3 min | 5 | `date:<Bangkok date of the slot>` | later (Stories 7.1, 7.2) |
+
+A row of a kind whose handler is not registered yet is claimed and dies at once with `jobs: no handler registered for kind "…"` ([dead jobs](#a-job-is-dead)).
+
+#### Start a server for this chapter
+
+Two ways, depending on what you do:
+
+- **Looking** (logs, SQL, stats): your dev server, `make run | tee -i /tmp/ask.log` on `localhost:8000` with the `ask` database. Put `LOG_LEVEL=debug` in `.env` while you debug the queue (four of its lines are DEBUG, [below](#the-log-lines-1)) and an `INTERNAL_TOKEN` (a throwaway `openssl rand -hex 32`, like `WEBHOOK_TOKEN` in [Epic 3](#turn-the-webhooks-on)) if you want the operator endpoints. `GET /internal/stats` only reads. A `POST /internal/tick` on `ask` is **not** read-only: its due-check enqueues today's housekeeping slot, which purges articles published more than 30 days ago ([my article disappeared](#my-article-disappeared)). The demo seed is dated relative to now, so this is harmless for seeded data, but it deletes old articles you backfilled.
+- **Reproducing** (anything that writes, locks tables, kills the server or purges): **never on `ask`** — the first tick runs the housekeeping purge, and the reproductions below lock tables and kill the process. Run [README walkthrough step 0](../backend-go/README.md#queue-walkthrough-dev-only-story-47) **verbatim** in one terminal: it creates the scratch database `ask_walkthrough`, builds the binary into `$WT`, exports explicit variables (port 8765, `LOG_LEVEL=debug`, `SEED_DEMO_DATA=true`, `SCHEDULER_ENABLED=false`, a throwaway `INTERNAL_TOKEN`) and defines the helpers `start`, `stopsrv`, `tick`, `stats`, `logs`, `jobrows`; step 2 defines `noop` (insert a dev-only job row). For the reproductions that call a webhook, also run `export WEBHOOK_TOKEN="$(openssl rand -hex 32)"` **before** `start`.
+
+Every SQL command of this chapter goes through one helper, so the same text works on both databases:
+
+```bash
+ASKDB=ask_walkthrough   # the reproductions' scratch database; set ASKDB=ask only in a terminal where you just look
+qsql() { docker compose exec -T db psql -U ask -d "$ASKDB" -X -P pager=off "$@"; }
+```
+
+Check `echo $ASKDB` before any command below that deletes, updates or locks: every one of them is meant for `ask_walkthrough`, never for `ask`.
+
+`qsql -c "…"` runs one statement; `qsql <<'SQL' … SQL` runs several, and only that form accepts `-v name=value` variables (`-v` does not work with `-c`, as in [Epic 2](#inspecting-the-data-with-psql)). There is no `-q`, so you see `UPDATE 1` / `UPDATE 0`. The reproductions also used two small helpers to show only the log lines a step wrote:
+
+```bash
+mark()  { L=$(wc -l < "$WT/ask.log"); }          # remember where the log ends now
+since() { tail -n +$((L+1)) "$WT/ask.log"; }     # print what was written after the mark
+```
+
+On Neon the same SQL runs through `psql "$DATABASE_URL_DIRECT"`. **Not verified:** no Neon database exists until Epic 8.
+
+#### The worker loop
+
+Each lane runs a fixed number of worker goroutines, started by `Runner.Run` right after `http server started`: `default` has 1 (`default-1`), `analysis` has `ANALYSIS_CONCURRENCY` (default 2: `analysis-1`, `analysis-2`). The name is what `jobs.locked_by` shows. Every worker runs this loop (`internal/jobs/lane.go`):
+
+```
+work(ctx, abort, "default-1")                                     one goroutine per worker
+  ┌─▶ ch := q.Notified(lane)          take the channel BEFORE looking for work (no lost wake-up)
+  │   drain:
+  │     while ctx alive:
+  │       [Budget.Reserve]             analysis lane only, Epic 6 (nil today)
+  │       ClaimJob  UPDATE jobs SET status='running', locked_at, locked_by
+  │                 WHERE id = (SELECT … WHERE status='queued' AND lane=$1 AND run_at <= $now
+  │                             ORDER BY … LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *
+  │          error → WARN "job claim failed", arm timer now+30 s, stop draining
+  │          none  → leave the loop
+  │       runJob: JobFromRow → timeout per kind → INFO "job started" → handler (panic → Retry)
+  │               → Queue.Finish (result table) → INFO "job finished"
+  │     NextJobRunAt  SELECT min(run_at) … WHERE status='queued' AND lane=$1
+  │          a time → DEBUG "lane timer armed" (earliest wins, ≥ now+1 s)   NULL → DEBUG "lane idle"
+  │   park(ch)                         counted for /internal/tick's idle detection
+  │   select { <-ctx.Done(): return    ← shutdown: stop claiming
+  └── <-ch }                           ← zero DB calls while waiting here
+Who closes ch (Notify, a broadcast to every worker of the lane):
+  Enqueue's AfterCommit hook · the lane timer (time.AfterFunc) · POST /internal/tick (NotifyAll) · boot (main)
+```
+
+What the loop means in practice:
+
+- **Claim order.** The default lane takes the oldest `run_at` first (`ORDER BY j.run_at, j.id`); the analysis lane the newest article first (`ORDER BY j.sort_at DESC, j.id`, `sort_at` = the article's `published_at`). `FOR UPDATE SKIP LOCKED` lets two workers claim **different** rows at the same time instead of waiting for each other. The claim's "now" is the Go clock, not the database's `now()` ([why it matters](#the-db-armed-timer)).
+- **Timeout.** The handler's context gets the kind's timeout ([kinds table](#what-exists-after-epic-4)), created **after** the claim, so time spent waiting in the queue does not count.
+- **A panic** in a handler is recovered around that one job (`Runner.call`): ERROR `job handler panicked` (with `stack`), and the job is retried like `Retry`. **Not verified** by a run (no handler panics on purpose); the unit test `TestRunnerPanicIsRetry` (`internal/jobs/lane_test.go`) shows it.
+- **A row the queue cannot run** — an unknown kind, or a kind on the wrong lane (a hand-edited row) — is written `dead` without calling the handler: ERROR `job dead` with no `job started` and no `job finished` before it (`runJob`, D-281). **Not verified** by a run. A kind with **no registered handler** is different: it is claimed and started, and `Registry.Handle` returns `Permanent` (README walkthrough step 9 shows the real lines).
+
+The life of one job, real (the first tick on a fresh `ask_walkthrough`, sent with `-H 'X-Request-ID: dbg48-tick-1'`; all lines with that request id or `job_id` 1):
+
+```
+{"time":"2026-12-06T12:58:28.140789Z","level":"DEBUG","msg":"job enqueued","request_id":"dbg48-tick-1","job_id":1,"job_kind":"housekeeping","lane":"default"}
+{"time":"2026-12-06T12:58:28.140826Z","level":"INFO","msg":"schedule slot enqueued","request_id":"dbg48-tick-1","schedule":"housekeeping","slot":"2026-12-05T20:30:00Z","job_kind":"housekeeping","catch_up":false}
+{"time":"2026-12-06T12:58:28.143275Z","level":"INFO","msg":"job started","job_id":1,"job_kind":"housekeeping","lane":"default","attempt":1,"request_id":"dbg48-tick-1"}
+{"time":"2026-12-06T12:58:28.146159Z","level":"INFO","msg":"housekeeping purged","job_id":1,"job_kind":"housekeeping","lane":"default","attempt":1,"request_id":"dbg48-tick-1","purged_themes":0,"purged_news":1,"purged_jobs":0}
+{"time":"2026-12-06T12:58:28.146878Z","level":"INFO","msg":"job finished","job_id":1,"job_kind":"housekeeping","lane":"default","attempt":1,"request_id":"dbg48-tick-1","outcome":"purged","duration_ms":3}
+{"time":"2026-12-06T12:58:28.151682Z","level":"INFO","msg":"http request","request_id":"dbg48-tick-1","method":"POST","path":"/internal/tick","status":200,"duration_ms":14}
+```
+
+The job carries the `request_id` of the request that enqueued it: `Enqueue` stores it in `jobs.request_id` (`SELECT request_id FROM jobs WHERE id = 1` → `dbg48-tick-1`), and every line the worker logs for the job repeats it. A job enqueued by the scheduler's own minute loop has none.
+
+**Where to break** ([Delve](#3-delve-the-go-debugger)): `jobs.(*Runner).runJob` (every claimed row, before the handler; prints `row.ID`, `row.Attempts`, `row.Kind`), a handler such as `pipeline.HandleNoop` or `pipeline.(*Housekeeping).Handle`, and `jobs.(*Queue).Finish` (the result being written). A real stop in a handler, on the scratch server started under Delve ([how](#goroutine-dumps-sigquit-and-delve)) while `noop dlv '{"v":1,"mode":"done"}' 3` and `tick 5` ran in another terminal (colours removed, source listing cut):
+
+```
+(dlv) break pipeline.HandleNoop
+Breakpoint 2 set at 0x102d1e1d0 for github.com/Suthidakhr/ASK/backend-go/internal/pipeline.HandleNoop() ./internal/pipeline/noop.go:27
+(dlv) continue
+> [Breakpoint 2] github.com/Suthidakhr/ASK/backend-go/internal/pipeline.HandleNoop() ./internal/pipeline/noop.go:27 (hits goroutine(27):1 total:1) (PC: 0x102d1e1d0)
+=>  27:	func HandleNoop(ctx context.Context, job jobs.Job) jobs.Result {
+(dlv) print job.ID
+9
+(dlv) print job.Attempts
+0
+(dlv) print job.Kind
+"noop"
+(dlv) stack
+0  0x0000000102d1e1d0 in github.com/Suthidakhr/ASK/backend-go/internal/pipeline.HandleNoop
+   at ./internal/pipeline/noop.go:27
+1  0x0000000102d1bb9c in github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Registry).Handle
+   at ./internal/jobs/registry.go:41
+2  0x0000000102d2bc28 in github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Registry).Handle-fm
+   at <autogenerated>:1
+3  0x0000000102d149d0 in github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).call
+   at ./internal/jobs/lane.go:432
+4  0x0000000102d14390 in github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).runJob
+   at ./internal/jobs/lane.go:396
+5  0x0000000102d13594 in github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).drain
+   at ./internal/jobs/lane.go:317
+6  0x0000000102d12dd4 in github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).work
+   at ./internal/jobs/lane.go:256
+7  0x0000000102d1d248 in github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).Run.func1
+   at ./internal/jobs/lane.go:222
+8  0x0000000102713ae4 in runtime.goexit
+   at $GOROOT/src/runtime/asm_arm64.s:1039
+```
+
+`job.Attempts` is the `attempts` column (attempts used so far), so the log's `attempt` for this run is 1. Delve stops the **whole process** at a breakpoint: the HTTP server, the other workers and the tick waiting for this job all pause, and the job's 2-minute handler timeout keeps counting in wall time. The session above was fed from a `dlv connect --init` command file, so the stop lasted only 68 ms (`"duration_ms":68` in `job finished`) and `tick 5` still answered `{"enqueued":0,"processed":1,"remaining":0,"stopped_by":"idle"}`. If you type the commands by hand, the stop lasts as long as you look: `tick 5` then gives up after 5 s with no output (curl's `--max-time`), and the job still finishes when you `continue`.
+
+*Java comparison:* a worker is a consumer thread blocked on a `Condition`: `lock.lock(); try { while (!hasDueJob()) cond.awaitNanos(nanosUntilNextRunAt); } finally { lock.unlock(); }`. `Notify` closing the channel is `cond.signalAll()`; taking the channel **before** draining is checking the predicate while holding the lock, so a signal between "found nothing" and "wait" is not lost. Two differences: `select` waits on the notify, the timer and shutdown at once; and the predicate lives in PostgreSQL, so the "lock" that keeps two workers off one job is the row lock of `FOR UPDATE SKIP LOCKED`, not a JVM monitor. The lane's shutdown is `ExecutorService.shutdown()` → `awaitTermination(20 s)` → `shutdownNow()` ([below](#leases-boot-recovery-and-shutdown)).
+
+#### Post-commit notify: why a lane wakes only after COMMIT
+
+`Queue.Enqueue` inserts the job **inside the caller's transaction** (a slot's `schedule_runs` row, later an article and its analysis job): the job exists if and only if the caller's data commits (transactional outbox, D-014). It wakes the lane through `tx.AfterCommit(…)`, which `store.WithTx` runs only after a successful COMMIT ([Epic 2: transactions](#transactions-storewithtx-and-aftercommit)). The hook does two things: `Notify(lane)` and the DEBUG line `job enqueued`. It is registered **only when a row was inserted**: a duplicate (same kind + key, `ON CONFLICT DO NOTHING`) registers nothing and logs nothing.
+
+Why not wake the worker right after the INSERT? Under READ COMMITTED another connection cannot see the row until COMMIT:
+
+```
+enqueuing transaction                      woken worker (its own connection)
+BEGIN
+INSERT INTO jobs …          ── wake ──▶   ClaimJob: the row is not visible → nothing claimed
+                                           NextJobRunAt: min(run_at) is NULL → DEBUG "lane idle"
+                                           park, wait on the notify channel
+COMMIT                                     (nobody wakes it again)
+                                           the job waits for an unrelated enqueue, a tick or a restart
+```
+
+That is the "stranded job" the post-commit hook prevents. In the log, `job enqueued` (the hook, right after COMMIT, on the due-check's goroutine) always comes before `schedule slot enqueued` (logged by `DueCheck` after `WithTx` returned). `job started` comes from the woken worker on another goroutine. It usually comes last, as in the lines above (37 µs and 2.4 ms apart), but nothing orders it against the other two. `job started` before `schedule slot enqueued` is normal, not a pre-commit wake-up.
+
+*Java comparison:* `TransactionSynchronization.afterCommit()` registered through `TransactionSynchronizationManager.registerSynchronization`: runs only after a successful COMMIT, never on rollback. Publishing the "new job" event inside the `@Transactional` method, or in `beforeCommit()`, is exactly the strand bug above.
+
+The tests that prove it: `TestLaneRunsJobAfterCommit` and `TestLaneNeverRunsRolledBackJob` (`internal/jobs`), `TestLaneNotifiedOnlyAfterCommit` (`internal/scheduler`); [run one](#running-one-queue-integration-test). When the hook does **not** fire, see [post-commit hook not firing](#post-commit-hook-not-firing).
+
+#### The DB-armed timer
+
+A job that is not due yet (a retry after its backoff, a deferral, a scheduled `run_at`) needs something to wake its lane at the right time. That is the **lane timer** (`laneTimer`, one per lane, a `time.AfterFunc` that calls the lane's `Notify` when it fires). Rules:
+
+- After **every** drain the worker reads the lane's earliest queued `run_at` from the database (`NextJobRunAt`, `SELECT min(run_at) … WHERE status = 'queued' AND lane = $1`) and arms the timer for it. The next `run_at` is never kept only in memory, so a restart, a hand-written row or another worker's retry are all seen.
+- **Earliest wins:** a later target does not replace an earlier one that is still pending. A target that is not in the future becomes **now + 1 s** (another worker is claiming that row; look again shortly instead of spinning). `lane timer armed` is logged only when the deadline **changes**. A drain that keeps an earlier pending deadline writes no line.
+- After a database error (`job claim failed` or `lane timer lookup failed`, WARN) the timer is armed for **now + 30 s**, so due jobs are not stranded by a short outage ([idle with remaining](#tick-says-idle-but-remaining--0)).
+- `NULL` (no queued job in the lane) arms nothing and logs DEBUG `lane idle`. An idle lane makes **zero** database calls until something notifies it.
+- The timer is not cancelled when the job runs earlier (a tick, an enqueue). When it fires anyway, the workers drain, find nothing due and park again — harmless.
+
+Real (`noop timer '{"v":1,"mode":"retry"}' 3`, then `tick`): the job asked for a retry, and right after the tick the next `run_at` in the database and the armed timer were the same instant to the microsecond:
+
+```bash
+qsql <<'SQL'
+SELECT lane, min(run_at) AS next_run_at, date_trunc('second', min(run_at) - now()) AS due_in,
+       count(*) FILTER (WHERE run_at <= now()) AS due_now
+FROM jobs WHERE status = 'queued' GROUP BY lane ORDER BY lane;
+SQL
+```
+```
+  lane   |          next_run_at          |  due_in  | due_now 
+---------+-------------------------------+----------+---------
+ default | 2026-12-06 12:59:34.516492+00 | 00:00:21 |       0
+(1 row)
+
+```
+```
+{"time":"2026-12-06T12:59:12.690772Z","level":"DEBUG","msg":"lane timer armed","lane":"default","next_run_at":"2026-12-06T12:59:34.516492Z"}
+```
+
+No request was made after that tick. The timer alone ran attempt 2 at 12:59:34.521 (5 ms after `next_run_at`), which asked for another retry (backoff ceiling 60 s for attempt 2, drawn: 55.6 s); the timer ran attempt 3 at 13:00:30.096, and the job died (`max_attempts` 3):
+
+```
+{"time":"2026-12-06T12:59:34.521411Z","level":"INFO","msg":"job started","job_id":6,"attempt":2,"lane":"default"}
+{"time":"2026-12-06T12:59:34.522752Z","level":"DEBUG","msg":"lane timer armed","lane":"default","next_run_at":"2026-12-06T13:00:30.086166Z"}
+{"time":"2026-12-06T13:00:30.096187Z","level":"INFO","msg":"job started","job_id":6,"attempt":3,"lane":"default"}
+{"time":"2026-12-06T13:00:30.097372Z","level":"ERROR","msg":"job dead","job_id":6,"attempt":3,"outcome":"failed","err":"pipeline: noop: retry requested by the payload","lane":"default"}
+```
+
+(lines selected and keys trimmed with `jq`, which also changed the key order; the only `http request` line between 12:59:12 and 13:00:30 was the tick itself.)
+
+**Two clocks.** The claim compares `run_at` with the **Go** clock (`run_at <= $now`, D-274), while hand-written SQL uses the **database's** `now()`. If the Go clock is **behind** the database's, a row you insert "for now" is "not due yet" for the worker. The timer is armed for that `run_at`, so the row starts late by the **whole** skew (seconds or minutes, however large). The now + 1 s floor applies only to targets that are already due. README walkthrough step 0 prints both clocks side by side; compare them when a hand-written row starts late.
+
+*Java comparison (Quartz JDBC JobStore):* Quartz's scheduler thread acquires the next triggers from `QRTZ_TRIGGERS`, serialised across nodes by a row lock on `QRTZ_LOCKS` (`SELECT … FOR UPDATE`), then sleeps until the next fire time — and it wakes every `idleWaitTime` (30 s by default) even when nothing is scheduled. Here `SKIP LOCKED` lets workers claim different rows concurrently instead of queueing on one lock row, and an idle lane makes no database call at all (Neon free tier, D-037).
+
+#### Leases, boot recovery and shutdown
+
+A claimed row is `running` with a **lease**: `locked_at` (Go clock at the claim) and `locked_by` (the worker name). There is no lease expiry: the service runs as a single instance, so a `running` row is either being worked on by this process or was left behind by a previous one. Real, while a 30 s `noop` ran:
+
+```bash
+qsql <<'SQL'
+SELECT id, kind, lane, locked_by, locked_at, date_trunc('second', now() - locked_at) AS running_for, attempts, max_attempts
+FROM jobs WHERE status = 'running' ORDER BY locked_at;
+SQL
+```
+```
+ id | kind |  lane   | locked_by |           locked_at           | running_for | attempts | max_attempts 
+----+------+---------+-----------+-------------------------------+-------------+----------+--------------
+  8 | noop | default | default-1 | 2026-12-06 13:01:19.057828+00 | 00:00:03    |        0 |            3
+(1 row)
+
+```
+
+**`locked_by` cannot tell a live lease from a stale one:** every process names its workers `default-1`, `analysis-1`, …, so after a restart the same name means a different worker (DW-91 b). Use this rule instead: a `running` row is **stale** when no server is running, or — with a server up — when it has been running longer than its kind's timeout + 5 s (the handler's context has expired and the result write has its own 5 s bound).
+
+**Boot recovery** (`Queue.Recover`, D-092, D-296) runs before any worker claims and before the port opens: one `UPDATE` re-queues **every** `running` row (the previous process is gone), counts the lost run as **one attempt**, and marks the row `dead` (outcome `failed`) if that reaches `max_attempts` — so a job that crashes the process cannot crash-loop it forever. The real boot after the process above was killed with SIGQUIT ([goroutine dumps](#goroutine-dumps-sigquit-and-delve)):
+
+```
+{"time":"2026-12-06T13:01:22.409814Z","level":"INFO","msg":"service configured"}
+{"time":"2026-12-06T13:01:22.41769Z","level":"INFO","msg":"migrations applied"}
+{"time":"2026-12-06T13:01:22.422178Z","level":"WARN","msg":"job recovered","job_id":8,"attempt":1}
+{"time":"2026-12-06T13:01:22.427162Z","level":"INFO","msg":"demo data seeded"}
+{"time":"2026-12-06T13:01:22.427181Z","level":"INFO","msg":"lane started"}
+{"time":"2026-12-06T13:01:22.427187Z","level":"INFO","msg":"lane started"}
+{"time":"2026-12-06T13:01:22.427543Z","level":"INFO","msg":"schedule loaded"}
+{"time":"2026-12-06T13:01:22.427946Z","level":"INFO","msg":"http server started"}
+{"time":"2026-12-06T13:01:22.427973Z","level":"INFO","msg":"scheduler disabled"}
+{"time":"2026-12-06T13:01:22.429224Z","level":"INFO","msg":"job started","job_id":8,"attempt":2}
+```
+
+(keys trimmed). The full recovery line is `{"time":"2026-12-06T13:01:22.422178Z","level":"WARN","msg":"job recovered","job_id":8,"job_kind":"noop","lane":"default","attempt":1}`: here `attempt` is the attempt **lost**, not the next run. The row just after the boot (recovery had re-queued it, and the new worker had already claimed it again, so it is `running` with `attempts` 1), and after the rerun:
+
+```
+ id | status  | attempts | outcome |                              last_error                              
+----+---------+----------+---------+----------------------------------------------------------------------
+  8 | running |        1 |         | jobs: the process stopped while this job was running (boot recovery)
+(1 row)
+
+ id |  status   | attempts | outcome |                              last_error                              
+----+-----------+----------+---------+----------------------------------------------------------------------
+  8 | succeeded |        1 | noop    | jobs: the process stopped while this job was running (boot recovery)
+(1 row)
+```
+
+Counting the lost run is D-296, and it is **still open for the owner** (⏳ D-313): if it is reverted, recovery re-queues with `attempts` unchanged and the row above would show `attempts` 0. A recovered row that reaches `max_attempts` logs ERROR `job dead` instead of `job recovered`, with `err` `jobs: the process stopped while this job was running (boot recovery)`.
+
+**Graceful shutdown** (SIGTERM or Ctrl-C, `main.go` steps (1)–(4)): (1) stop the scheduler loop and refuse every later due-check (`scheduler stopped`, only when `SCHEDULER_ENABLED=true`); (2) the workers stop claiming, running handlers get **20 s** (`jobs.ShutdownGrace`), then the lane cancels them (`lane shutdown grace expired`) and re-queues their jobs as `interrupted` — `run_at` = now, **no attempt used** (D-093) — then `workers stopped`; (3) wait for the HTTP drain; (4) close the pool. The HTTP server drains **in parallel** on its own goroutine (`httpapi.Serve` logs `shutting down` and `server stopped`). So only the order *within* each pair is fixed: `scheduler stopped` before `workers stopped`, and `shutting down` before `server stopped`. The two pairs interleave in any order (D-375). Real, with a 30 s `noop` running and a tick waiting for it when SIGTERM came:
+
+```
+{"time":"2026-12-06T13:04:44.067729Z","level":"INFO","msg":"shutting down"}
+{"time":"2026-12-06T13:04:44.067807Z","level":"INFO","msg":"tick refused: shutting down","request_id":"dbg48-tick-503"}
+{"time":"2026-12-06T13:04:44.070784Z","level":"INFO","msg":"http request","request_id":"dbg48-tick-503","path":"/internal/tick","status":503}
+{"time":"2026-12-06T13:04:44.071575Z","level":"INFO","msg":"server stopped"}
+{"time":"2026-12-06T13:05:04.06978Z","level":"WARN","msg":"lane shutdown grace expired"}
+{"time":"2026-12-06T13:05:04.073737Z","level":"WARN","msg":"job interrupted","job_id":11,"attempt":1,"outcome":"interrupted"}
+{"time":"2026-12-06T13:05:04.073781Z","level":"INFO","msg":"job finished","job_id":11,"attempt":1,"outcome":"interrupted"}
+{"time":"2026-12-06T13:05:04.073813Z","level":"INFO","msg":"workers stopped"}
+```
+
+(keys trimmed). Afterwards the row was `queued`, `attempts` 0, outcome `interrupted`; the next start ran it at once. With the scheduler loop on and nothing running, two shutdowns in a row both wrote `scheduler stopped` to the file **before** `shutting down` — whose own timestamp is 13 µs earlier (`…50.661833Z` vs `…50.66182Z`): the two goroutines log independently, so neither the line order nor the timestamps tell you which step "came first" across the pairs.
+
+```
+{"time":"2026-12-06T13:06:50.661833Z","level":"INFO","msg":"scheduler stopped"}
+{"time":"2026-12-06T13:06:50.66182Z","level":"INFO","msg":"shutting down"}
+{"time":"2026-12-06T13:06:50.661889Z","level":"INFO","msg":"workers stopped"}
+{"time":"2026-12-06T13:06:50.661946Z","level":"INFO","msg":"server stopped"}
+```
+
+A handler that ignores its context keeps `Run` waiting after the grace; a **second** SIGTERM/Ctrl-C force-quits (no `interrupted` write: the row stays `running` and costs an attempt at the next boot; from `main.go`, **Not verified** by a run). The deterministic test of the step (1)/(2) order is deferred to Story 8.3 (DW-84).
+
+*Java comparison:* boot recovery is Quartz's `requestsRecovery` (re-firing the jobs recorded in `QRTZ_FIRED_TRIGGERS` at start-up). The shutdown is `ExecutorService.shutdown()` → `awaitTermination(20 s)` → `shutdownNow()`, with a cancelled `ctx` as Go's cooperative `Thread.interrupt()`; `Scheduler.Stop()` is `shutdown()` rejecting later submissions (`RejectedExecutionException` → 503 on a tick).
+
+#### The scheduler
+
+Schedules are evaluated in **`Asia/Bangkok`** and stored and logged in **UTC**. The only one registered today is `housekeeping`, daily at **03:30 Bangkok = 20:30:00Z the previous UTC day**. Each schedule's last handled slot lives in `schedule_runs` and in memory; at boot `Scheduler.Load` reads it (one query) and logs it:
+
+```
+{"time":"2026-12-06T12:58:28.012597Z","level":"INFO","msg":"schedule loaded","schedule":"housekeeping","job_kind":"housekeeping","last_slot":null,"next_slot":"2026-12-06T20:30:00Z"}
+```
+
+`last_slot` `null` = the schedule never ran: its **most recent** slot (here 2026-12-05T20:30:00Z, i.e. 03:30 Bangkok on the 6th) is enqueued at the first due-check. So a fresh database runs the purge at the first tick, or **at boot** when the minute loop is on, because the loop's first due-check runs at once (D-318, D-340). Convert a UTC slot to Bangkok time in SQL (real):
+
+```bash
+qsql -c "SELECT timestamptz '2026-12-06T20:30:00Z' AT TIME ZONE 'Asia/Bangkok' AS next_slot_bangkok"
+```
+```
+  next_slot_bangkok  
+---------------------
+ 2026-12-07 03:30:00
+(1 row)
+```
+
+How a slot becomes a job:
+
+- **The due-check** (`DueCheck`): for each schedule, the most recent slot at "now"; if it is not after the last handled slot, nothing happens — **no database call, no log line**. With `SCHEDULER_ENABLED=true` the minute loop (`Run`) runs one due-check at once at boot, then one per minute; a real 65 s with the loop on and nothing due wrote **0** log lines. With `false` only `POST /internal/tick` runs it.
+- **One transaction per due slot** (`writeSlot`): `Enqueue` the job (key `date:<Bangkok date>` for daily kinds, `slot:<RFC 3339 UTC>` for ingest) **and** upsert the `schedule_runs` row, then COMMIT; the lane wakes after COMMIT. Outcomes: INFO `schedule slot enqueued` (`catch_up` `true` when earlier missed slots were skipped), INFO `schedule slot duplicate` (the job of that key already existed — the slot counts as handled), WARN `schedule enqueue failed` (rolled back: no job, no row; retried at the next due-check).
+- **Catch-up** enqueues only the **most recent** missed slot, never one job per missed slot. A real `catch_up: true` was not produced here (it needs a `last_slot` at least two days old with no job for today's key); **Not verified** by a run — the unit tests `TestCatchUpAfterFiveHourGapEnqueuesExactlyOneSlot` and `TestCatchUpOverAWeekend` (`internal/scheduler`) show it.
+- **AI-gated schedules** (Epic 7's brief and themes) skip their slot in memory while AI is disabled: DEBUG `schedule slot skipped`, no job, no database call. None is registered yet: **Not verified**.
+
+Boot with the loop on (`SCHEDULER_ENABLED=true`), nothing due (today's slot already handled):
+
+```
+{"time":"2026-12-06T13:05:14.698426Z","level":"INFO","msg":"schedule loaded","schedule":"housekeeping","last_slot":"2026-12-05T20:30:00Z","next_slot":"2026-12-06T20:30:00Z"}
+{"time":"2026-12-06T13:05:14.698621Z","level":"INFO","msg":"http server started"}
+{"time":"2026-12-06T13:05:14.698633Z","level":"INFO","msg":"scheduler started","schedules":1}
+```
+
+(keys trimmed). With `SCHEDULER_ENABLED=false` the last line is `{"time":"2026-12-06T12:58:28.013502Z","level":"INFO","msg":"scheduler disabled","schedules":1}` (real, first boot) and no slot fires on its own.
+
+*Java comparison:* the minute loop is `ScheduledExecutorService.scheduleAtFixedRate` with an initial delay of 0; `schedule_runs.last_slot` plays the role of a Quartz trigger's `PREV_FIRE_TIME`, and catch-up of only the most recent missed slot is Quartz's `MISFIRE_INSTRUCTION_FIRE_ONCE_NOW`.
+
+#### The log lines
+
+The complete list, with every key, is the README's [*Logs* table](../backend-go/README.md#logs); here are the Epic 4 lines grouped by when you see them. Four of them are **DEBUG** — `job enqueued`, `lane timer armed`, `lane idle`, `schedule slot skipped` — so run with `LOG_LEVEL=debug` when you debug the queue; at the default `info` you cannot tell "the hook fired" from "it did not".
+
+| Situation | `msg` | Level | Keys (besides `time`, `level`, `msg`) |
+|---|---|---|---|
+| boot | `job recovered` / `job dead` | WARN / ERROR | `job_id`, `job_kind`, `lane`, `attempt` (the attempt **lost**); `job dead` adds `outcome`, `err` |
+| boot | `lane started` | INFO | `lane`, `workers` |
+| boot | `schedule loaded`, `schedule last_slot in future` | INFO, WARN | `schedule`, `job_kind` (loaded only), `last_slot`, `next_slot` |
+| boot | `scheduler started` / `scheduler disabled` | INFO | `schedules` |
+| boot | `internal routes disabled: INTERNAL_TOKEN not set` | INFO | — |
+| one job | `job enqueued` | DEBUG | `job_id`, `job_kind`, `lane` |
+| one job | `job started` | INFO | `job_id`, `job_kind`, `lane`, `attempt` |
+| one job | `housekeeping purged` | INFO | job keys + `purged_themes`, `purged_news`, `purged_jobs` |
+| one job | `job finished` | INFO | job keys + `outcome`, `duration_ms` |
+| retry / dead | `job retry scheduled`, `job deferred` | WARN | job keys + `err` / `outcome` |
+| retry / dead | `job dead` | ERROR | job keys + `outcome` (`failed` or `deferral_limit`), `err` (absent for `deferral_limit`) |
+| retry / dead | `job handler panicked` | ERROR | job keys + `err`, `stack` |
+| retry / dead | `job finish failed` | ERROR | job keys + `err` |
+| timer | `lane timer armed` | DEBUG | `lane`, `next_run_at` |
+| timer | `lane idle` | DEBUG | `lane` |
+| timer | `job claim failed`, `lane timer lookup failed` | WARN | `lane`, `err` |
+| shutdown | `scheduler stopped`, `workers stopped` (and the HTTP pair `shutting down`, `server stopped`) | INFO | — |
+| shutdown | `lane shutdown grace expired` | WARN | `lane` |
+| shutdown | `job interrupted` / `job interrupt failed` | WARN / ERROR | job keys + `outcome` / `err` |
+| scheduler | `schedule slot enqueued` | INFO | `schedule`, `slot`, `job_kind`, `catch_up` |
+| scheduler | `schedule slot duplicate` | INFO | `schedule`, `slot`, `job_kind` |
+| scheduler | `schedule slot skipped` | DEBUG | `schedule`, `slot` |
+| scheduler | `schedule enqueue failed` | WARN | `schedule`, `slot`, `err` |
+| operator | `tick refused: shutting down` | INFO | `request_id` (client got 503) |
+| operator | `tick failed`, `stats failed` | ERROR | `request_id`, `err` (client got 500) |
+| operator | `tick write deadline not extended` | WARN | `request_id`, `err` |
+
+"Job keys" = `job_id`, `job_kind`, `lane`, `attempt`, plus `request_id` when the job was enqueued by a request. Scheduler lines written during a tick carry the tick's `request_id` too. **`attempt` is the run number** (`attempts + 1`): the first run of a job logs `attempt` 1 while the row's `attempts` is still 0. The exceptions are `job recovered` and the recovery `job dead` at boot, where `attempt` is the attempt that was lost (the row's new `attempts`).
+
+#### Following one job
+
+`job_id` is a JSON **number**, so compare it with a number:
+
+```bash
+jq -c 'select(.job_id == 1)' "$WT/ask.log"      # on your dev server: /tmp/ask.log
+```
+```
+{"time":"2026-12-06T12:58:28.140789Z","level":"DEBUG","msg":"job enqueued","request_id":"dbg48-tick-1","job_id":1,"job_kind":"housekeeping","lane":"default"}
+{"time":"2026-12-06T12:58:28.143275Z","level":"INFO","msg":"job started","job_id":1,"job_kind":"housekeeping","lane":"default","attempt":1,"request_id":"dbg48-tick-1"}
+{"time":"2026-12-06T12:58:28.146159Z","level":"INFO","msg":"housekeeping purged","job_id":1,"job_kind":"housekeeping","lane":"default","attempt":1,"request_id":"dbg48-tick-1","purged_themes":0,"purged_news":1,"purged_jobs":0}
+{"time":"2026-12-06T12:58:28.146878Z","level":"INFO","msg":"job finished","job_id":1,"job_kind":"housekeeping","lane":"default","attempt":1,"request_id":"dbg48-tick-1","outcome":"purged","duration_ms":3}
+```
+
+`jq -c 'select(.job_id == "1")' "$WT/ask.log" | wc -l` printed `0`: a string never equals a number in `jq`. (These two ran before the SIGQUIT below; on a log that also holds a dump, use the `-R` form at the end of this section.)
+
+A timeline of one job (job 6, the retry job of [the timer section](#the-db-armed-timer), after it was re-queued and fixed in [the SQL section](#sql-for-the-queue)):
+
+```bash
+jq -rR 'fromjson? // empty | select(.job_id == 6) | [.time[11:23], .level, .msg, (.attempt // "-" | tostring), (.outcome // "-"), (.err // "-")] | @tsv' "$WT/ask.log"
+```
+```
+12:59:12.689	INFO	job started	1	-	-
+12:59:12.690	WARN	job retry scheduled	1	-	pipeline: noop: retry requested by the payload
+12:59:12.690	INFO	job finished	1	retry	-
+12:59:34.521	INFO	job started	2	-	-
+12:59:34.522	WARN	job retry scheduled	2	-	pipeline: noop: retry requested by the payload
+12:59:34.522	INFO	job finished	2	retry	-
+13:00:30.096	INFO	job started	3	-	-
+13:00:30.097	ERROR	job dead	3	failed	pipeline: noop: retry requested by the payload
+13:00:30.097	INFO	job finished	3	failed	-
+13:02:30.503	INFO	job started	1	-	-
+13:02:30.504	INFO	job finished	1	noop	-
+```
+
+The last two lines are the run after the re-queue: `attempts` was reset to 0, so the run number starts at 1 again. Every job that died, and the request that enqueued a job:
+
+```bash
+jq -cR 'fromjson? // empty | select(.msg == "job dead") | {time, job_id, job_kind, attempt, outcome, err}' "$WT/ask.log"
+jq -cR --arg r dbg48-tick-1 'fromjson? // empty | select(.request_id == $r) | {time, level, msg, job_id, status} | with_entries(select(.value != null))' "$WT/ask.log"
+```
+```
+{"time":"2026-12-06T13:00:30.097372Z","job_id":6,"job_kind":"noop","attempt":3,"outcome":"failed","err":"pipeline: noop: retry requested by the payload"}
+```
+```
+{"time":"2026-12-06T12:58:28.140789Z","level":"DEBUG","msg":"job enqueued","job_id":1}
+{"time":"2026-12-06T12:58:28.140826Z","level":"INFO","msg":"schedule slot enqueued"}
+{"time":"2026-12-06T12:58:28.143275Z","level":"INFO","msg":"job started","job_id":1}
+{"time":"2026-12-06T12:58:28.146159Z","level":"INFO","msg":"housekeeping purged","job_id":1}
+{"time":"2026-12-06T12:58:28.146878Z","level":"INFO","msg":"job finished","job_id":1}
+{"time":"2026-12-06T12:58:28.151682Z","level":"INFO","msg":"http request","status":200}
+```
+
+To go from a job to its request, read `jobs.request_id` (`qsql -c "SELECT id, kind, idempotency_key, request_id FROM jobs WHERE id = 1"` → `dbg48-tick-1`), then filter by that request id as above. A job enqueued by the minute loop or written by hand has no `request_id`.
+
+**A log that is not pure JSON.** `jq` stops at the first line that is not JSON: after a [SIGQUIT dump](#goroutine-dumps-sigquit-and-delve) in `$WT/ask.log`, plain `jq -c 'select(.job_id == 1)' "$WT/ask.log"` printed `jq: parse error: Invalid numeric literal at line 146, column 8` (exit 5), and so did the walkthrough's `logs` helper. Read such a file with `jq -cR 'fromjson? // empty | …'`, as in the three commands above that use it (§2 uses the same form for `make run 2>&1`).
+
+#### Operator endpoints: `/internal/tick` and `/internal/stats`
+
+Both need `INTERNAL_TOKEN` on the server and the same value in your shell; both share the machine-route rate limit with the webhooks ([Epic 3](#how-a-webhook-request-flows)). Contract: [`docs/api.md`, *Operator endpoints*](api.md#operator-endpoints-internal).
+
+```bash
+curl -s -X POST --max-time 270 -H "Authorization: Bearer $INTERNAL_TOKEN" -H 'X-Request-ID: dbg48-tick-2' localhost:8000/internal/tick; echo
+curl -s -H "Authorization: Bearer $INTERNAL_TOKEN" -H 'X-Request-ID: dbg48-stats-1' localhost:8000/internal/stats | jq .
+```
+```
+{"enqueued":0,"processed":0,"remaining":0,"stopped_by":"idle"}
+{
+  "version": "2.0.0",
+  "ai": "disabled",
+  "generated_at": "2026-12-06T13:04:33.349313Z",
+  "queue": {
+    "lanes": {
+      "analysis": {
+        "queued": 0,
+        "running": 0,
+        "dead": 0,
+        "deferred": 0
+      },
+      "default": {
+        "queued": 0,
+        "running": 0,
+        "dead": 0,
+        "deferred": 0
+      }
+    },
+    "oldest_queued_age_seconds": null,
+    "deferred_by_outcome": {
+      "deferred_budget": 0,
+      "deferred_overloaded": 0
+    }
+  },
+  "schedules": {
+    "housekeeping": {
+      "last_slot": "2026-12-05T20:30:00.000000Z",
+      "last_success_at": "2026-12-06T12:58:58.921305Z"
+    }
+  },
+  "articles": {
+    "ingested_24h": 0,
+    "analysed_24h": 0,
+    "analysed_within_5m_pct_24h": null,
+    "analysed_within_5m_pct_7d": null
+  },
+  "claude": {
+    "budget_usd": null,
+    "spent_today_usd": 0,
+    "reserved_usd": 0,
+    "analysis_spent_today_usd": 0,
+    "analysis_share": 0
+  }
+}
+```
+
+**The tick** runs the scheduler's due-check (catch-up included), wakes every worker of both lanes, and waits — without polling the database — until all workers are parked, or a limit is hit. The body:
+
+| Field | Meaning |
+|---|---|
+| `enqueued` | jobs newly inserted by this tick's due-check (a `schedule slot duplicate` is not counted) |
+| `processed` | job results written while the tick waited: **any** result (done, retry, deferral, dead), including jobs that started before the tick and jobs woken by a **concurrent** tick — two overlapping ticks can both count the same result (D-355). Not counted: an `interrupted` re-queue, a failed write |
+| `remaining` | queued jobs **due now**, both lanes, counted when the tick ends; a retry waiting for its backoff is not counted |
+| `stopped_by` | `idle` (every worker parked), `max_jobs` (at least `TICK_MAX_JOBS` results written while some worker was still busy, default 20), `max_seconds` (`TICK_MAX_SECONDS` passed, default 240) |
+
+A real `max_seconds` (server restarted with `TICK_MAX_SECONDS=2`, a `noop` that sleeps 5 s; `noop` prints the new job's id, cut from the output):
+
+```bash
+stopsrv TERM; export TICK_MAX_SECONDS=2; start
+noop slow '{"v":1,"mode":"done","sleep_ms":5000}' 3; time tick
+# afterwards: unset TICK_MAX_SECONDS; stopsrv TERM; start
+```
+```
+{"enqueued":0,"processed":0,"remaining":0,"stopped_by":"max_seconds"}
+
+real	0m2.014s
+```
+
+`remaining` is 0 because the job was `running` (not queued) when the tick gave up; it finished `succeeded` 3 s later on its own. A tick blocks for about `TICK_MAX_SECONDS`, plus the due-check's slot writes and the final `remaining` count (bounded by 5 s). The server extends that request's write deadline to `TICK_MAX_SECONDS` + 15 s, so give `curl` a `--max-time` above that (the 270 above). Without `INTERNAL_TOKEN` the routes do not exist. Real boot line, then a tick with any token (`curl -s -w ' %{http_code}\n' -X POST -H 'Authorization: Bearer x' localhost:8000/internal/tick`):
+
+```
+{"time":"2026-12-06T13:04:41.446763Z","level":"INFO","msg":"internal routes disabled: INTERNAL_TOKEN not set"}
+{"detail":"Not Found"} 404
+```
+
+During a graceful shutdown a tick answers **503** `{"detail":"Service Unavailable"}` with INFO `tick refused: shutting down` (real lines in [shutdown](#leases-boot-recovery-and-shutdown)).
+
+**The stats** (`GET /internal/stats`) are three aggregate queries; each call wakes the database, so never point a health check at it. `queue.lanes.<lane>` counts `queued` / `running` / `dead` rows (succeeded rows are not counted; `deferred` is a subset of `queued`). `oldest_queued_age_seconds` is the age of the oldest queued job that is **due** (`null` when none is due — a job waiting for its backoff does not count, D-358). `schedules.<name>.last_slot` comes from `schedule_runs`; `last_success_at` is the newest `finished_at` of a succeeded job **of that schedule's job kind** — a hand-enqueued job of the same kind, or a second schedule of the same kind, moves it too (DW-90). `articles` and `claude` are placeholders until Epics 5–6. A compact view:
+
+```bash
+curl -s -H "Authorization: Bearer $INTERNAL_TOKEN" localhost:8000/internal/stats \
+  | jq -c '{lanes: .queue.lanes, oldest_due_s: .queue.oldest_queued_age_seconds, schedules}'
+```
+```
+{"lanes":{"analysis":{"queued":0,"running":0,"dead":0,"deferred":0},"default":{"queued":0,"running":0,"dead":0,"deferred":0}},"oldest_due_s":null,"schedules":{"housekeeping":{"last_slot":"2026-12-05T20:30:00.000000Z","last_success_at":"2026-12-06T12:58:58.921305Z"}}}
+```
+
+#### SQL for the queue
+
+Run these through `qsql` ([set-up](#start-a-server-for-this-chapter)). All outputs are from `ask_walkthrough` during the reproductions of this chapter. Each was taken at the moment its text describes, not all at one point in time: Q1 and Q2 show job 6 before its re-queue, and Q8 shows a later state.
+
+**Q1 — queued, running and dead jobs by lane and kind, and the rows themselves:**
+
+```bash
+qsql <<'SQL'
+SELECT lane, kind, status, count(*) AS jobs, min(run_at) AS oldest_run_at, max(updated_at) AS last_change
+FROM jobs WHERE status IN ('queued', 'running', 'dead')
+GROUP BY lane, kind, status ORDER BY lane, kind, status;
+SELECT id, lane, kind, status, attempts AS att, max_attempts AS max, outcome, run_at, locked_by, left(last_error, 60) AS last_error
+FROM jobs WHERE status <> 'succeeded' ORDER BY lane, status, run_at LIMIT 50;
+SQL
+```
+```
+  lane   | kind | status | jobs |         oldest_run_at         |          last_change          
+---------+------+--------+------+-------------------------------+-------------------------------
+ default | noop | dead   |    1 | 2026-12-06 13:00:30.086166+00 | 2026-12-06 13:00:30.096254+00
+(1 row)
+
+ id |  lane   | kind | status | att | max | outcome |            run_at             | locked_by |                   last_error                   
+----+---------+------+--------+-----+-----+---------+-------------------------------+-----------+------------------------------------------------
+  6 | default | noop | dead   |   3 |   3 | failed  | 2026-12-06 13:00:30.086166+00 |           | pipeline: noop: retry requested by the payload
+(1 row)
+
+```
+
+**Q2 — one job's full row** (then its log lines with `jq -c 'select(.job_id == 6)'`, [above](#following-one-job)):
+
+```bash
+qsql -v id=6 <<'SQL'
+\x on
+SELECT * FROM jobs WHERE id = :id;
+SQL
+```
+```
+Expanded display is on.
+-[ RECORD 1 ]---+-----------------------------------------------
+id              | 6
+kind            | noop
+lane            | default
+payload         | {"v": 1, "mode": "retry"}
+idempotency_key | walkthrough:timer
+status          | dead
+attempts        | 3
+max_attempts    | 3
+deferrals       | 0
+run_at          | 2026-12-06 13:00:30.086166+00
+sort_at         | 2026-12-06 12:59:12.667136+00
+locked_at       | 
+locked_by       | 
+last_error      | pipeline: noop: retry requested by the payload
+outcome         | failed
+request_id      | 
+created_at      | 2026-12-06 12:59:12.667136+00
+updated_at      | 2026-12-06 13:00:30.096254+00
+finished_at     | 2026-12-06 13:00:30.096254+00
+
+```
+
+`request_id` is empty: this row was written by hand (the walkthrough's `noop`), not by `Enqueue` during a request.
+
+**Q3 — the next `run_at` per lane** (what the lane timer is armed for; real output in [the timer section](#the-db-armed-timer)). `due_now` > 0 with nothing running means the lane was not woken ([stuck queued](#a-job-is-stuck-queued)):
+
+```bash
+qsql <<'SQL'
+SELECT lane, min(run_at) AS next_run_at, date_trunc('second', min(run_at) - now()) AS due_in,
+       count(*) FILTER (WHERE run_at <= now()) AS due_now
+FROM jobs WHERE status = 'queued' GROUP BY lane ORDER BY lane;
+SQL
+```
+
+**Q4 — re-queue a dead job.** Fix the cause first (here the payload asked for a retry every time), then:
+
+```bash
+qsql -c "UPDATE jobs SET payload = jsonb_set(payload, '{mode}', '\"done\"') WHERE id = 6"
+qsql -v id=6 <<'SQL'
+UPDATE jobs SET status='queued', run_at=now(), attempts=0, updated_at=now() WHERE id=:id AND status='dead';
+SQL
+```
+```
+UPDATE 1
+UPDATE 1
+```
+
+This is the re-queue query of the epic and the architecture plus two additions (D-383): `AND status='dead'` — aimed by mistake at a `running` row, the unguarded query would create a second claimable copy while the first run is still going (a double run; from Epic 6 a double paid Claude call) — and `updated_at=now()`, so "last change" queries stay true. On a row that is not dead it changes nothing (job 8, `succeeded`):
+
+```bash
+qsql -c "UPDATE jobs SET status='queued', run_at=now(), attempts=0, updated_at=now() WHERE id=8 AND status='dead'"
+```
+```
+UPDATE 0
+```
+
+`attempts=0` gives the job its full `max_attempts` again. Left at `max_attempts`, the very next failure would make it `dead` at once (the transition caps `attempts` at `max_attempts`, so `ck_jobs_attempts`, `attempts <= max_attempts`, holds either way). Q4 does **not** reset `deferrals`. For a job that died with outcome `deferral_limit`, add `deferrals=0` (`SET status='queued', run_at=now(), attempts=0, deferrals=0, updated_at=now()`), or its next deferral kills it again at once (**Not verified**: nothing defers before Epic 6).
+
+**A hand `UPDATE` wakes no lane** (no `Enqueue`, no after-commit hook): two seconds later the row was still `queued`; a tick ran it:
+
+```
+ id | status | attempts | outcome |            run_at             |          updated_at           
+----+--------+----------+---------+-------------------------------+-------------------------------
+  6 | queued |        0 | failed  | 2026-12-06 13:02:28.339304+00 | 2026-12-06 13:02:28.339304+00
+(1 row)
+
+{"enqueued":0,"processed":1,"remaining":0,"stopped_by":"idle"}
+ id |  status   | attempts | outcome |                   last_error                   
+----+-----------+----------+---------+------------------------------------------------
+  6 | succeeded |        0 | noop    | pipeline: noop: retry requested by the payload
+(1 row)
+```
+
+A re-queued row keeps its old `outcome`, `finished_at` and `last_error` until its next result, and `Done` does not clear `last_error` (D-371, D-255): harmless, every query here filters by `status`.
+
+**Q5 — `schedule_runs`, with the slot in Bangkok time:**
+
+```bash
+qsql <<'SQL'
+SELECT schedule_name, last_slot, last_slot AT TIME ZONE 'Asia/Bangkok' AS last_slot_bangkok, last_enqueued_at
+FROM schedule_runs ORDER BY schedule_name;
+SQL
+```
+```
+ schedule_name |       last_slot        |  last_slot_bangkok  |       last_enqueued_at        
+---------------+------------------------+---------------------+-------------------------------
+ housekeeping  | 2026-12-05 20:30:00+00 | 2026-12-06 03:30:00 | 2026-12-06 12:58:59.299951+00
+(1 row)
+
+```
+
+No row = the schedule never enqueued (`schedule loaded` shows `last_slot` `null`).
+
+**Q6 — jobs by outcome over the last 24 h:**
+
+```bash
+qsql <<'SQL'
+SELECT kind, status, coalesce(outcome, '-') AS outcome, count(*) AS jobs
+FROM jobs WHERE updated_at >= now() - interval '24 hours'
+GROUP BY kind, status, outcome ORDER BY kind, status, outcome;
+SQL
+```
+```
+     kind     |  status   | outcome | jobs 
+--------------+-----------+---------+------
+ housekeeping | succeeded | purged  |    1
+ noop         | succeeded | noop    |    4
+(2 rows)
+
+```
+
+**Q7 — running jobs and their lease age** (real output in [leases](#leases-boot-recovery-and-shutdown); stale when no server runs, or older than the kind's timeout + 5 s):
+
+```bash
+qsql <<'SQL'
+SELECT id, kind, lane, locked_by, locked_at, date_trunc('second', now() - locked_at) AS running_for, attempts, max_attempts
+FROM jobs WHERE status = 'running' ORDER BY locked_at;
+SQL
+```
+
+**Q8 — what the next housekeeping run would delete.** The same predicates as `queries/housekeeping.sql`: themes superseded more than 7 days ago or whose newest article is more than 9 days old (archived 48 h after it, kept 7 days), articles **published** more than 30 days ago (`published_at`, not `created_at`; their analyses and theme links go by cascade), and succeeded or dead jobs finished more than 14 days ago. It uses the database's `now()`; the purge uses the Go clock, so a row right at a boundary can differ. Real, with an article dated 35 days back waiting for tomorrow's purge (today's slot had already run):
+
+```bash
+qsql <<'SQL'
+SELECT (SELECT count(*) FROM themes WHERE superseded_at < now() - interval '7 days'
+                                       OR last_article_at < now() - interval '9 days') AS themes,
+       (SELECT count(*) FROM news_items WHERE published_at < now() - interval '30 days') AS news,
+       (SELECT count(*) FROM jobs WHERE status IN ('succeeded', 'dead')
+                                    AND finished_at < now() - interval '14 days') AS jobs;
+SQL
+qsql -c "SELECT id, source_url, published_at, created_at FROM news_items WHERE published_at < now() - interval '30 days'"
+```
+```
+ themes | news | jobs 
+--------+------+------
+      0 |    1 |    0
+(1 row)
+
+                  id                  |                source_url                |      published_at      |          created_at           
+--------------------------------------+------------------------------------------+------------------------+-------------------------------
+ 43fbdce2-e8f2-489a-bbd6-1533bc7e00ad | https://example.test/dbg48/old-article-2 | 2026-11-01 13:04:33+00 | 2026-12-06 13:04:33.380101+00
+(1 row)
+
+```
+
+**Q9 — the keys of one kind** (two rows for one slot would mean two different keys):
+
+```bash
+qsql <<'SQL'
+SELECT id, kind, idempotency_key, status, created_at FROM jobs WHERE kind = 'housekeeping' ORDER BY created_at DESC LIMIT 10;
+SQL
+```
+```
+ id |     kind     | idempotency_key |  status   |          created_at           
+----+--------------+-----------------+-----------+-------------------------------
+  4 | housekeeping | date:2026-12-06 | succeeded | 2026-12-06 12:58:58.915019+00
+(1 row)
+
+```
+
+Job ids have gaps (here 3 and 5 are missing): a rolled-back `INSERT` and a duplicate `INSERT … ON CONFLICT DO NOTHING` both use up a `bigserial` value (id 3 and id 5 went to cases (c) and (b) of [post-commit hook not firing](#post-commit-hook-not-firing)).
+
+#### Running one queue integration test
+
+The integration tests are the executable specification of each queue pattern; run one when you doubt a behaviour. They need the build tag **`integration`** and **`TEST_DATABASE_URL`**, and they **reset the tables of that database** — never point it at data you keep. The commands use the README's `ask_test` database; this chapter's run used a second scratch database, `ask_guide48_test`, with the same commands otherwise.
+
+```bash
+export TEST_DATABASE_URL='postgres://ask:ask@localhost:55432/ask_test?sslmode=disable'
+go test -race -count=1 -tags integration ./internal/jobs -run '^TestLaneTimerPicksUpRetry$' -v
+go test -race -count=1 -tags integration ./internal/scheduler -run '^TestLaneNotifiedOnlyAfterCommit$' -v
+```
+```
+=== RUN   TestLaneTimerPicksUpRetry
+--- PASS: TestLaneTimerPicksUpRetry (0.43s)
+PASS
+ok  	github.com/Suthidakhr/ASK/backend-go/internal/jobs	2.012s
+=== RUN   TestLaneNotifiedOnlyAfterCommit
+--- PASS: TestLaneNotifiedOnlyAfterCommit (0.31s)
+PASS
+ok  	github.com/Suthidakhr/ASK/backend-go/internal/scheduler	1.821s
+```
+
+- **Anchor the pattern** (`'^…$'`): `-run` is a regular expression, and `go test -tags integration -list 'TestLane' ./internal/jobs` lists nine tests — `TestLaneWithoutRunnerCountsAsIdle`, `TestLaneRunsJobAfterCommit`, `TestLaneNeverRunsRolledBackJob`, `TestLaneTimerPicksUpRetry`, `TestLaneTimerRunsFutureJob`, `TestLaneNoJobRunsTwice`, `TestLaneIdleMakesNoDBCalls`, `TestLaneTimerArm`, `TestLaneOf` — unit and integration tests mixed.
+- **Find names with `-list`**: `go test -tags integration -list '.*' ./internal/jobs` prints every test name of the package without running anything (it worked with `TEST_DATABASE_URL` unset).
+- **`-count=1`**: the database is not part of Go's test cache key, so a cached `ok` could hide a changed database.
+- **`-race`**: the queue is concurrent by nature; CI runs every test with it.
+- **The tag is required**: without `-tags integration` the same command printed `testing: warning: no tests to run` and `ok … [no tests to run]` (the file is not compiled). A misspelt name gives the same, e.g. `-run '^TestNoSuch$'`. With the tag but **without** `TEST_DATABASE_URL` the test fails, it does not skip:
+
+```
+=== RUN   TestLaneTimerPicksUpRetry
+    lane_integration_test.go:184: TEST_DATABASE_URL is not set; run `make test-integration` (see README)
+--- FAIL: TestLaneTimerPicksUpRetry (0.00s)
+```
+
+- Several packages at once: `-p 1` (as `make test-integration` does, D-099), because the packages share the database.
+
+Which test shows which pattern (all `-tags integration` unless marked "unit"):
+
+| Concept | Test (package) |
+|---|---|
+| a committed enqueue wakes a waiting worker | `TestLaneRunsJobAfterCommit` (`internal/jobs`) |
+| a rolled-back enqueue never runs and notifies nobody | `TestLaneNeverRunsRolledBackJob`, `TestEnqueueRollbackLeavesNoRowAndNoNotify` (`internal/jobs`) |
+| the scheduler's slot wakes the lane only after COMMIT | `TestLaneNotifiedOnlyAfterCommit` (`internal/scheduler`) |
+| the DB-armed timer picks up a retry / a future job | `TestLaneTimerPicksUpRetry`, `TestLaneTimerRunsFutureJob` (`internal/jobs`) |
+| two workers never run one job (`SKIP LOCKED`) | `TestLaneNoJobRunsTwice` (`internal/jobs`), `TestClaimJobSkipsLockedRow` (`internal/store`) |
+| an idle lane makes zero database calls | `TestLaneIdleMakesNoDBCalls` (`internal/jobs`) |
+| boot recovery; a crashing job cannot crash-loop | `TestBootRecoveryThenLaneRunsJob` (`internal/jobs`), `TestRecoverRunningJobsBoundsACrashLoop` (`internal/store`) |
+| shutdown re-queues `interrupted`; a failed interrupt write is recovered at boot | `TestShutdownRequeuesInterruptedJob`, `TestShutdownInterruptWriteFailureIsRecoveredAtBoot` (`internal/jobs`) |
+| a restart within a slot enqueues nothing; the job and its `schedule_runs` row commit together | `TestRestartWithinTheSameSlotDoesNotEnqueueTwice`, `TestSlotJobAndScheduleRunCommitTogether` (`internal/scheduler`) |
+| catch-up enqueues one slot | `TestCatchUpAfterFiveHourGapEnqueuesExactlyOneSlot`, `TestCatchUpOverAWeekend` (`internal/scheduler`, unit) |
+| a handler panic becomes a retry | `TestRunnerPanicIsRetry` (`internal/jobs`, unit) |
+| the whole process: recovery, tick and stats, the `noop` guard | `TestRunRecoversRunningJobsAndStopsWorkers`, `TestRunTickAndStats`, `TestRunNoopIsDevOnly` (`cmd/ask`) |
+
+**Debug one test with Delve** (as in [section 4](#debug-one-test-with-delve), plus the tag). Real, with a command file holding `break jobs.(*Runner).runJob`, `continue`, `print row.ID`, `print row.Attempts`, `print row.Kind`, `clearall`, `continue`:
+
+```bash
+dlv test ./internal/jobs --build-flags='-tags=integration' -- -test.run '^TestLaneTimerPicksUpRetry$' -test.v
+```
+```
+Breakpoint 1 set at 0x1014784c0 for github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).runJob() ./internal/jobs/lane.go:348
+=== RUN   TestLaneTimerPicksUpRetry
+> [Breakpoint 1] github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).runJob() ./internal/jobs/lane.go:348 (hits goroutine(22):1 total:1) (PC: 0x1014784c0)
+1
+0
+"analyze_article"
+Breakpoint 1 cleared at 0x1014784c0 for github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).runJob() ./internal/jobs/lane.go:348
+--- PASS: TestLaneTimerPicksUpRetry (0.43s)
+PASS
+```
+
+(source listing removed). The three printed values are the claimed row's id, attempts and kind: the test uses an `analyze_article` row. `TEST_DATABASE_URL` must be exported in the shell that runs `dlv`. `dlv test` left no `__debug_bin` file in the repository.
+
+#### Goroutine dumps: SIGQUIT and Delve
+
+A goroutine dump is Go's thread dump: every goroutine, its state and its stack. Two ways to get one.
+
+**SIGQUIT — destructive.** `kill -QUIT <pid>` (or Ctrl-\ in the server's terminal) makes the Go runtime print `SIGQUIT: quit` and every goroutine's stack to **stderr**, then **exit with status 2**. The service does not handle SIGQUIT (`signal.NotifyContext` only takes SIGINT and SIGTERM), so **no shutdown sequence runs**: a job that is running stays `running`, and the next boot's recovery **counts an attempt** for it (D-296, [leases](#leases-boot-recovery-and-shutdown)). It is `jstack` that also kills the JVM. Real, on the scratch server while a 30 s `noop` ran:
+
+```bash
+noop quit '{"v":1,"mode":"done","sleep_ms":30000}' 3; tick 3     # the job is running now; curl gives up after 3 s
+kill -QUIT "$(cat "$WT/ask.pid")"
+wait "$(cat "$WT/ask.pid")"; echo "exit $?"
+grep -n 'SIGQUIT' "$WT/ask.log"
+```
+```
+exit 2
+146:SIGQUIT: quit
+```
+
+(output of the last two commands).
+
+The walkthrough's `start` appends the server's stdout **and** stderr to `$WT/ask.log`, so the dump follows the JSON lines (483 lines here); with `make run | tee -i /tmp/ask.log` stderr goes to the terminal, not the file. `wait` works because `start` launched the binary from the same shell. Two goroutines of that dump (trimmed: `…` marks removed frames; paths shortened, the `gp=`/`fp=`/`sp=`/`pc=` addresses kept as printed):
+
+```
+goroutine 21 gp=0x6e975bb85680 m=nil [select]:
+runtime.gopark(0x6e975ba8f260?, 0x2?, 0x8?, 0xf0?, 0x6e975ba8f1a4?)
+	$GOROOT/src/runtime/proc.go:474 +0xb8 fp=0x6e975ba8efc0 sp=0x6e975ba8efa0 pc=0x10075d548
+runtime.selectgo(0x6e975ba8f260, 0x6e975ba8f1a0, 0x4?, 0x0, 0x7?, 0x1)
+	$GOROOT/src/runtime/select.go:351 +0x838 fp=0x6e975ba8f100 sp=0x6e975ba8efc0 pc=0x10073a4e8
+github.com/Suthidakhr/ASK/backend-go/internal/pipeline.HandleNoop({0x101201658, 0x6e975bea0460}, {0x8, {0x6e975bb976bc, 0x4}, {0x100b90468, 0x7}, {0x6e975bb97700, 0x10}, {0x6e975bbbeed0, ...}, ...})
+	backend-go/internal/pipeline/noop.go:35 +0x110 fp=0x6e975ba8f2a0 sp=0x6e975ba8f100 pc=0x100b2f8a0
+github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Registry).Handle(0x6e975bb234b8?, {0x101201658, 0x6e975bea0460}, {0x8, {0x6e975bb976bc, 0x4}, {0x100b90468, 0x7}, {0x6e975bb97700, 0x10}, ...})
+	backend-go/internal/jobs/registry.go:41 +0x180 fp=0x6e975ba8f3f0 sp=0x6e975ba8f2a0 pc=0x100b2e0a0
+…
+github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).runJob(_, {_, _}, {_, _}, {_, _}, {0x8, {0x6e975bb976bc, 0x4}, ...}, ...)
+	backend-go/internal/jobs/lane.go:396 +0x678 fp=0x6e975ba8fa60 sp=0x6e975ba8f6b0 pc=0x100b29ca8
+github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).drain(0x6e975bb907e0, {0x101201620, 0x6e975bcdf3b0}, {0x101201620, 0x6e975bc2c4b0}, {0x6e975bb974d0, 0x9})
+	backend-go/internal/jobs/lane.go:317 +0xa0 fp=0x6e975ba8fee0 sp=0x6e975ba8fa60 pc=0x100b28e70
+github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).work(0x6e975bb907e0, {0x101201620, 0x6e975bcdf3b0}, {0x101201620, 0x6e975bc2c4b0}, {0x6e975bb974d0, 0x9})
+	backend-go/internal/jobs/lane.go:256 +0x8c fp=0x6e975ba8ff60 sp=0x6e975ba8fee0 pc=0x100b28d3c
+github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).Run.func1()
+	backend-go/internal/jobs/lane.go:222 +0x50 fp=0x6e975ba8ffd0 sp=0x6e975ba8ff60 pc=0x100b2eee0
+runtime.goexit({})
+	$GOROOT/src/runtime/asm_arm64.s:1039 +0x4 fp=0x6e975ba8ffd0 sp=0x6e975ba8ffd0 pc=0x1007644b4
+created by github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).Run in goroutine 37
+	backend-go/internal/jobs/lane.go:220 +0xbc
+
+goroutine 14 gp=0x6e975ba3dc20 m=nil [select]:
+…
+github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).work(0x6e975bb90840, {0x101201620, 0x6e975bcdf3b0}, {0x101201620, 0x6e975ba94960}, {0x6e975ba4a9c0, 0xa})
+	backend-go/internal/jobs/lane.go:258 +0xe4 fp=0x6e975bbc1f60 sp=0x6e975bbc1ee0 pc=0x100b28d94
+…
+```
+
+Read it like a thread dump: `goroutine 21 … [select]` is the id and state; the first frame from `github.com/Suthidakhr/ASK/backend-go/…` is ours. Goroutine 21 is the `default-1` worker inside the job: `HandleNoop` waits in `select` on its sleep timer (`noop.go:35`), called through `runJob` → `drain` → `work` (`lane.go:256`, the drain call). Goroutine 14 is an analysis worker **parked** at `lane.go:258` (the `select` on the notify channel). The last argument of `work` is the worker name as a Go string (pointer, length): length `0x9` = `default-1`, `0xa` = `analysis-1`/`-2`. **Not verified:** Go appends the wait time to the state (`[select, 2 minutes]`) only after a goroutine has waited at least a minute; none had in this dump. The dump ends with the CPU registers (`r0` … `fault`), which you can ignore. Read it after the process exited with `jq -cR 'fromjson? // empty | …'` for the JSON part ([following one job](#following-one-job)), or `sed -n '146,$p' "$WT/ask.log"` for the dump.
+
+**Delve — non-destructive.** `dlv attach <pid>` pauses the running process (HTTP and the workers stop while you look), and leaving with `exit` → answer **`n`** lets it continue. On this Mac the attach worked without extra set-up. Real, on the idle scratch server: three short attaches fed from command files (no terminal) — the list, then `goroutine 11 bt`, then `exit` answered `n` — shown as one session with the `(dlv)` prompts added ([section 3](#3-delve-the-go-debugger) has the basics):
+
+```bash
+dlv attach "$(cat "$WT/ask.pid")"
+```
+```
+(dlv) goroutines -with user
+  Goroutine 1 - User: ./cmd/ask/main.go:271 main.serve (0x104fbf4c8) [select]
+  Goroutine 5 - User: $GOROOT/src/os/signal/signal.go:304 os/signal.NotifyContext.func1 (0x104ce7104) [select]
+  Goroutine 11 - User: ./internal/jobs/lane.go:258 github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).work (0x104fb0d94) [select]
+  Goroutine 12 - User: ./internal/jobs/lane.go:258 github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).work (0x104fb0d94) [select]
+  Goroutine 13 - User: $GOROOT/src/runtime/sema.go:114 sync.runtime_SemacquireWaitGroup (0x104be6ad8) [sync.WaitGroup.Wait]
+  Goroutine 21 - User: ./internal/jobs/lane.go:258 github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).work (0x104fb0d94) [select]
+  Goroutine 22 - User: $GOROOT/src/runtime/sema.go:114 sync.runtime_SemacquireWaitGroup (0x104be6ad8) [sync.WaitGroup.Wait]
+  Goroutine 33 - User: $GOROOT/src/runtime/sigqueue.go:149 os/signal.signal_recv (0x104be7704) (thread 7077952)
+  Goroutine 35 - User: $GOMODCACHE/github.com/jackc/pgx/v5@v5.13.0/pgxpool/pool.go:523 github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck (0x104f70e00) [select]
+  Goroutine 40 - User: ./internal/jobs/lane.go:232 github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).Run (0x104fb0b38) [chan receive]
+  Goroutine 41 - User: ./internal/jobs/lane.go:232 github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).Run (0x104fb0b38) [chan receive]
+  Goroutine 42 - User: ./internal/httpapi/server.go:208 github.com/Suthidakhr/ASK/backend-go/internal/httpapi.Serve (0x104e073ac) [select]
+  Goroutine 43 - User: $GOROOT/src/net/fd_unix.go:149 net.(*netFD).accept (0x104ccf718) [IO wait]
+[13 goroutines]
+(dlv) goroutine 11 bt
+0  0x0000000104be5548 in runtime.gopark
+   at $GOROOT/src/runtime/proc.go:475
+1  0x0000000104bc24e8 in runtime.selectgo
+   at $GOROOT/src/runtime/select.go:351
+2  0x0000000104fb0d94 in github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).work
+   at ./internal/jobs/lane.go:258
+3  0x0000000104fb6ee0 in github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).Run.func1
+   at ./internal/jobs/lane.go:222
+4  0x0000000104bec4b4 in runtime.goexit
+   at $GOROOT/src/runtime/asm_arm64.s:1039
+(dlv) exit
+Would you like to kill the process? [Y/n] n
+```
+
+After `exit` → `n` the server kept running (`/health` answered 200; a later SIGTERM shut it down gracefully). Answering `Y` (the default) kills the server (not tried here). `quit -c` (continue and detach) is only for headless sessions: on a plain attach Delve answered `not connected to an --accept-multiclient server`.
+
+**Delve with breakpoints in the job path** (the [worker-loop](#the-worker-loop) stop): stop the scratch server, build a binary without optimisations and run it under a headless Delve with the walkthrough's exported variables, then connect from a second terminal:
+
+```bash
+stopsrv TERM
+go build -gcflags='all=-N -l' -o "$WT/ask-debug" ./cmd/ask     # optimisations off: every variable printable
+dlv exec "$WT/ask-debug" --headless --listen=127.0.0.1:2345 --api-version=2 --accept-multiclient
+# second terminal:
+dlv connect 127.0.0.1:2345        # break pipeline.HandleNoop, continue; then noop + tick in a third terminal
+```
+
+The program starts paused; `continue` runs it. This server was not started by `start`: its logs go to the `dlv exec` terminal, not to `$WT/ask.log`, and `$WT/ask.pid` still holds the old, stopped server's pid. So `stopsrv`, `logs`, `inv` and `kill … "$(cat "$WT/ask.pid")"` do not apply to it. After you quit Delve, run `start` again before you use them. To stop, `quit` in the client and answer `y` to `Would you like to kill the headless instance? [Y/n]`: it kills the debugged server (no `shutting down` line; a job that was running stays `running`, as after SIGQUIT). In this run a `kill -TERM` aimed at the debugged server through `pgrep -f "$WT/ask-debug"` hit another process with the binary's path in its command line (one of Delve's, not the server), no `shutting down` line was written, and Delve ended with `could not detach process …: broken pipe`; stop it with the client's `quit` instead.
+
+**Goroutine inventory at idle** (`ANALYSIS_CONCURRENCY=2`, scheduler off — the attach above):
+
+| Count | Top user frame | State | What it is |
+|---|---|---|---|
+| 1 | `main.serve` (`main.go:271`) | select | `main`: waits for a signal or the HTTP server to end |
+| 3 | `jobs.(*Runner).work` (`lane.go:258`) | select | the workers `default-1`, `analysis-1`, `analysis-2`, parked |
+| 2 | `jobs.(*Runner).Run` (`lane.go:232`) | chan receive | one per lane: waits for "stop claiming" |
+| 2 | `sync.runtime_SemacquireWaitGroup` (from `Run.func2`, `lane.go:228`) | sync.WaitGroup.Wait | one per lane: reports when all its workers returned |
+| 1 | `httpapi.Serve` (`server.go:208`) | select | waits for the signal to start the HTTP drain |
+| 1 | `net.(*netFD).accept` | IO wait | net/http's accept loop |
+| 1 | `os/signal.NotifyContext.func1` | select | turns SIGINT/SIGTERM into a cancelled context |
+| 1 | `os/signal.signal_recv` | (on a thread) | Go's signal receiver |
+| 1 | `pgxpool.(*Pool).backgroundHealthCheck` | select | the pgx pool's health check |
+
+13 in total. On top of that: one goroutine per open HTTP connection (`net.(*netFD).Read`) and per request in a handler (a waiting tick shows `jobs.(*Queue).WaitIdle`, `drain.go:73`); during a job, the handler's frames under the worker (goroutine 21 above). With `SCHEDULER_ENABLED=true` one more, `scheduler.(*Scheduler).Run` — **Not verified** (every dump here ran with the loop off). The lane timer is a runtime timer, not a goroutine; its callback runs briefly on a new goroutine only when it fires.
+
+#### Failure catalogue
+
+Each entry: **symptom** → **diagnosis** → **fix**. All outputs are real (2026-12-06, on `ask_walkthrough`) unless marked otherwise.
+
+##### Triage: why didn't this job run?
+
+Go down the list; each step names the query or log filter.
+
+1. **Is there a row?** Q1 / Q2 ([SQL](#sql-for-the-queue)), or Q9 for a scheduled kind. No row → the enqueue never committed ([hook not firing, c](#post-commit-hook-not-firing)), it was never due (scheduler, [not firing](#the-scheduler-does-not-fire)), or housekeeping purged it (succeeded/dead jobs after 14 days).
+2. **`status`?** `running` → [stuck running](#a-job-is-stuck-running). `dead` → [dead](#a-job-is-dead). `succeeded` → it ran: `jq -c 'select(.job_id == N)'`.
+3. **`queued`: is `run_at` in the future?** Q3's `due_in` > 0 → it waits for its backoff or deferral; the timer is armed for it ([stuck queued, a](#a-job-is-stuck-queued)).
+4. **Due but not running?** Q3's `due_now` > 0 and no `job started`. First check Q7: is a job of the same lane `running`? Then the worker is busy ([stuck queued, f](#a-job-is-stuck-queued)). Only if nothing in the lane is running was the lane not woken ([stuck queued, b–e](#a-job-is-stuck-queued)); a `tick` wakes it.
+5. **Is a worker alive?** `lane started` at boot, and no `workers stopped` after it; with the scheduler on, the process is still running. A worker stuck in a handler shows in a [goroutine dump](#goroutine-dumps-sigquit-and-delve).
+6. **Is a handler registered?** A job that started and died at once with `jobs: no handler registered for kind "…"` → [dead](#a-job-is-dead).
+
+##### A job is stuck `queued`
+
+- **Symptom:** the row stays `queued`; no `job started` for its `job_id`.
+- **Diagnosis:**
+  - (a) **`run_at` in the future** (Q3 `due_in` > 0): a retry waits for its full-jitter backoff (ceiling 30 s × 2^(n−1), cap 30 min; WARN `job retry scheduled` before it), a deferral for its `until`. Expected; the [lane timer](#the-db-armed-timer) will run it.
+  - (b) **Due, but nothing woke the lane:** a row written or changed by hand (`INSERT`, a [re-queue](#sql-for-the-queue)) has no after-commit hook. Real ([hook not firing, a](#post-commit-hook-not-firing)): a hand row stayed `queued` with `oldest_due_s` growing until a tick.
+  - (c) **Is the timer armed?** At `LOG_LEVEL=debug` the last `lane timer armed` for the lane normally matches Q3's `next_run_at` (real example in [the timer section](#the-db-armed-timer)). The line is written only when the deadline changes. If an earlier deadline is still pending, it is kept (earliest wins) and nothing is logged, so the last line can be **earlier** than Q3's `next_run_at`. The timer fires at that earlier time, drains and re-arms. If no line appeared after the row became due, the lane has not drained since: tick.
+  - (d) **Clock skew** for hand-written rows: the claim uses the Go clock, `now()` in SQL the database's (walkthrough step 0 prints both).
+  - (e) **A database error** re-arms the timer 30 s later: WARN `job claim failed` / `lane timer lookup failed` ([idle with remaining](#tick-says-idle-but-remaining--0)).
+  - (f) **The lane's workers are busy.** Q7 shows a `running` job of the same lane. The `default` lane has **one** worker (`default-1`), so one long job (up to its kind's timeout, e.g. 5 min for `ingest_news`) delays every other due `default` job. A tick does not help: it waits for the busy worker, up to `TICK_MAX_SECONDS`. The `analysis` lane claims the **newest** article first (`sort_at DESC`), so an older due job waits while newer ones keep arriving.
+- **Fix:** `tick` (or wait for the timer); for (d) fix the clock; for (e) fix the database, the job runs within ≈ 30 s; for (f) wait for the running job, or see [stuck running](#a-job-is-stuck-running) if it never ends.
+
+##### Post-commit hook not firing
+
+The lane wakes through the after-commit hook of `Enqueue` (DEBUG `job enqueued`, [why](#post-commit-notify-why-a-lane-wakes-only-after-commit)). At `LOG_LEVEL=debug` the signature is simple: every `schedule slot enqueued` must have a `job enqueued` line (same `request_id`, if any) just **before** it. If it has none, no hook ran. Four causes, three reproduced:
+
+- **(a) A row written outside `Enqueue`** (hand SQL, the walkthrough's `noop`, a re-queue). No hook exists, so no `job enqueued` and no wake-up:
+
+```bash
+mark; H=$(noop handrow '{"v":1,"mode":"done"}' 3); echo "id $H"; sleep 5; stats
+since | jq -c '{t: .time[11:23], level, msg, job_id, path, status}'
+```
+```
+id 2
+{"default":{"queued":1,"running":0,"dead":0,"deferred":0},"oldest_due_s":5,"housekeeping":{"last_slot":"2026-12-05T20:30:00.000000Z","last_success_at":"2026-12-06T12:58:28.146193Z"}}
+{"t":"12:58:33.447","level":"INFO","msg":"http request","job_id":null,"path":"/internal/stats","status":200}
+```
+
+  Five seconds after the INSERT the only new log line was the `stats` request; Q3 showed `due_in` `-00:00:05`, `due_now` 1. A `tick` ran it at once (`{"enqueued":0,"processed":1,"remaining":0,"stopped_by":"idle"}`, then `job started` / `job finished` for job 2).
+
+- **(b) A duplicate enqueue** (same kind + key) inserts nothing and **by design** registers no hook (D-253). Real: with the `schedule_runs` row deleted while today's housekeeping job existed, a restart and a tick gave `{"enqueued":0,"processed":0,"remaining":0,"stopped_by":"idle"}` and
+
+```
+{"time":"2026-12-06T12:58:59.304406Z","level":"INFO","msg":"schedule slot duplicate","request_id":"02f02391-cab8-4946-adf8-6d8d2560c4ff","schedule":"housekeeping","slot":"2026-12-05T20:30:00Z","job_kind":"housekeeping"}
+```
+
+  with no `job enqueued`. Correct: the job of that slot already exists (Q9 shows one row for `date:2026-12-06`), and the `schedule_runs` row was written again.
+
+- **(c) The transaction rolled back** — no job, no row, no hook. Real: a psql session held a lock on `schedule_runs` while a tick ran the due-check of a never-run schedule:
+
+```bash
+stopsrv TERM; qsql -c "DELETE FROM jobs WHERE kind='housekeeping'"; qsql -c "DELETE FROM schedule_runs"; start
+qsql -c "BEGIN; LOCK TABLE schedule_runs IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(10); COMMIT;" >/dev/null &
+sleep 1; time tick
+```
+```
+{"enqueued":0,"processed":0,"remaining":0,"stopped_by":"idle"}
+
+real	0m5.023s
+```
+```
+{"time":"2026-12-06T12:58:54.776026Z","level":"WARN","msg":"schedule enqueue failed","request_id":"5b5064e2-1214-489d-aa28-ffe3161d5fe8","schedule":"housekeeping","slot":"2026-12-05T20:30:00Z","err":"store: upsert schedule run housekeeping: timeout: context deadline exceeded\nstore: rollback: conn closed"}
+```
+
+  During the wait, from another terminal:
+
+```bash
+qsql -c "SELECT pid, application_name AS app, state, wait_event_type, wait_event, left(query, 40) AS query, pg_blocking_pids(pid) AS blocked_by FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle' ORDER BY query_start"
+```
+```
+  pid  | app  | state  | wait_event_type | wait_event |                  query                   | blocked_by 
+-------+------+--------+-----------------+------------+------------------------------------------+------------
+ 18432 | psql | active | Timeout         | PgSleep    | BEGIN; LOCK TABLE schedule_runs IN ACCES | {}
+ 18424 |      | active | Lock            | relation   | -- name: UpsertScheduleRun :exec        +| {18432}
+       |      |        |                 |            | INSERT                                   | 
+(2 rows)
+```
+
+  The slot's job INSERT had succeeded; the `schedule_runs` upsert waited for the lock until the slot write's 5 s deadline (`slotWriteTimeout`). pgx then closed that connection, so the explicit ROLLBACK found it closed (`store: rollback: conn closed`); PostgreSQL rolls back the transaction of a closed connection, and `SELECT count(*) FROM jobs WHERE kind='housekeeping'` returned `0`: the INSERT went with it. No `job enqueued`. The scheduler keeps the slot as not handled, so the next due-check retried it: after the lock ended, `tick` → `{"enqueued":1,"processed":1,"remaining":0,"stopped_by":"idle"}` with `job enqueued` (`job_id` 4 — id 3 was used up by the rolled-back INSERT) and `schedule slot enqueued`. With the minute loop on, a failing slot logs `schedule enqueue failed` once a minute until it succeeds.
+
+- **(d) An earlier hook panicked.** Hooks run in registration order after COMMIT; a panicking hook is not recovered by `WithTx`, so the hooks after it are skipped and the panic reaches the caller although the data committed (`internal/store/tx.go`, doc of `WithTx`). Today each transaction registers at most one hook (`Enqueue`'s), so this needs a future caller with several. **Not verified** by a run (it would need a code change).
+- **Fix:** (a) tick after any hand write; (b) nothing — correct; (c) find the blocker (`pg_stat_activity` above; end it as in [slow or stuck queries](#slow-or-stuck-queries)), then the next due-check or a tick enqueues the slot; (d) find the panic's stack in the caller's error.
+
+##### A job is stuck `running`
+
+- **Symptom:** Q7 shows a `running` row; no `job finished` for it.
+- **Diagnosis:** apply the stale rule ([leases](#leases-boot-recovery-and-shutdown)). **No server running** → stale: the process died without a shutdown (crash, out of memory, `kill -9`, SIGQUIT, a second Ctrl-C). Real: after SIGQUIT, Q7 still showed job 8 `running`, `locked_by` `default-1`, while `curl localhost:8765/health` got no answer. **Server up and running longer than the kind's timeout + 5 s** → look for ERROR `job finish failed` or `job interrupt failed` (the result could not be written; the row stays `running` until the next boot) — **Not verified** by a run — or a WARN `job claim failed` with `context deadline exceeded` close to the row's `locked_at` (the claim `UPDATE` may have committed in the database after the worker's 5 s bound expired; no worker runs that row; the same risk the comment in `Runner.drain` gives for not cancelling a claim at shutdown, here at the 5 s timeout; **Not verified**), or a handler that ignores its context: a [goroutine dump](#goroutine-dumps-sigquit-and-delve) shows it under `jobs.(*Runner).runJob`. `locked_by` cannot tell you which process holds it (DW-91 b).
+- **Fix:** start (or restart) the server: boot recovery re-queues every `running` row and counts one attempt (D-296; ⏳ D-313). Do not hand-`UPDATE` a `running` row while a server is up — the [re-queue query](#sql-for-the-queue) refuses it on purpose.
+
+##### A recovered job lost an attempt, or died at boot
+
+- **Symptom:** WARN `job recovered` (or ERROR `job dead` at boot, before `http server started`); `attempts` went up without a failure of the job itself; `last_error` is `jobs: the process stopped while this job was running (boot recovery)`.
+- **Diagnosis:** the previous process stopped **without** a graceful shutdown while the job ran: crash, out of memory, `kill -9`, SIGQUIT, a second Ctrl-C ([leases](#leases-boot-recovery-and-shutdown) shows the real boot). Or the job's result could not be written: ERROR `job finish failed` or `job interrupt failed` in the previous log leaves the row `running`, even if the shutdown lines after it look clean (D-296; integration test `TestShutdownInterruptWriteFailureIsRecoveredAtBoot`). Compare a graceful SIGTERM: the job is re-queued as `interrupted` with **no** attempt used (README walkthrough step 8; [shutdown](#leases-boot-recovery-and-shutdown)). A job that dies at boot reached `max_attempts` through lost runs — it may itself be the crash (a job that kills the process every time stops after `max_attempts` boots).
+- **Fix:** find why the process stopped or the write failed. Look at the end of the previous log for a `panic:` text, for missing shutdown lines, or for those two ERROR lines. Then re-queue the dead job with Q4 if it should run.
+
+##### Duplicate slot runs
+
+- **Symptom:** a scheduled job ran twice for one slot.
+- **Diagnosis:** Q9. `uq_jobs_kind_idempotency_key` allows **one row per kind + key**, so two rows for one slot means two **different** keys: a key builder producing a non-UTC `slot:` or a non-Bangkok `date:` (the builders are unit-tested in `internal/jobs/payloads_test.go`: `TestKeys`, `TestOverlappingIngestSlotsShareAKey`), or two schedules of one kind on different grids. `schedule slot duplicate` is **not** this problem: it is the correct outcome when the job already exists (e.g. a lost `schedule_runs` row, [hook not firing, b](#post-commit-hook-not-firing)).
+- **Fix:** a key bug is a code fix in `payloads.go` (new story). The extra run itself is harmless for housekeeping (a second purge deletes nothing).
+
+##### The scheduler does not fire
+
+- **Symptom:** a slot time passed and no `schedule slot enqueued`.
+- **Diagnosis:**
+  - **`scheduler disabled`** at boot: `SCHEDULER_ENABLED=false` → only `POST /internal/tick` runs due-checks.
+  - **Bangkok vs UTC:** `next_slot` in `schedule loaded` is UTC (`2026-12-06T20:30:00Z` = 03:30 Bangkok on the 7th); convert with the [SQL above](#the-scheduler).
+  - **`schedule last_slot in future`** (WARN at boot): the stored slot is later than now (a clock that ran ahead, a restored database, a hand edit), so the schedule stays silent until wall time passes it. Real, after `qsql -c "UPDATE schedule_runs SET last_slot = last_slot + interval '2 days'"` and a restart:
+
+```
+{"time":"2026-12-06T13:06:50.079184Z","level":"INFO","msg":"schedule loaded","schedule":"housekeeping","job_kind":"housekeeping","last_slot":"2026-12-07T20:30:00Z","next_slot":"2026-12-06T20:30:00Z"}
+{"time":"2026-12-06T13:06:50.079197Z","level":"WARN","msg":"schedule last_slot in future","schedule":"housekeeping","last_slot":"2026-12-07T20:30:00Z","next_slot":"2026-12-06T20:30:00Z"}
+```
+
+  - **AI-gated** schedules skip in memory while AI is disabled (DEBUG `schedule slot skipped`); none is registered until Epic 7 — **Not verified**.
+  - **`schedule enqueue failed`** every minute: the slot's transaction keeps failing ([hook not firing, c](#post-commit-hook-not-firing)).
+- **Fix:** set `SCHEDULER_ENABLED=true` or tick; for a future `last_slot`, set it back to the real last slot and restart (real: `qsql -c "UPDATE schedule_runs SET last_slot = last_slot - interval '2 days'"` → `UPDATE 1`, the next boot had no WARN); deleting the row also works (the most recent slot is then enqueued, or logged as a duplicate if its job exists).
+
+##### A job is `dead`
+
+- **Symptom:** `status` `dead`; ERROR `job dead`; `queue.lanes.<lane>.dead` > 0 in stats.
+- **Diagnosis:** read `outcome` and `last_error` (Q2) and, for `failed`, the `job dead` line's `err`. A `deferral_limit` death logs no `err`, and its `last_error` may be left over from an earlier retry:
+  - **`failed`**: attempts exhausted by retries (`job retry scheduled` before it; real: job 6, three runs, [timeline](#following-one-job)); a `Permanent` failure (README walkthrough step 5); **no handler registered** for the kind (`jobs: no handler registered for kind "noop"` with `SEED_DEMO_DATA=false`, walkthrough step 9; also every Epic 5–7 kind until its story registers it); an unknown kind or a row on the wrong lane (no `job started`, **Not verified**); a `RetryWith` patch that cannot be merged into the payload (**Not verified**); a job lost to process stops ([recovered](#a-recovered-job-lost-an-attempt-or-died-at-boot)).
+  - **`deferral_limit`**: the `JOB_MAX_DEFERRALS`-th deferral (default 50). Nothing defers before Epic 6 (budget, Claude overload), so this was **Not verified** by a run; the unit test `TestNextTransitions` ("50th deferral is dead", `internal/jobs/result_test.go`) shows it. Find them with `qsql -c "SELECT id, kind, attempts, deferrals, finished_at FROM jobs WHERE outcome = 'deferral_limit'"` (real: `(0 rows)`).
+- **Fix:** fix the cause first (the payload, the handler, the configuration), then re-queue with [Q4](#sql-for-the-queue) and tick. For a `deferral_limit` death, also reset `deferrals` (see the note under Q4).
+
+##### Tick says `idle` but `remaining` > 0
+
+- **Symptom:** `{"enqueued":0,"processed":0,"remaining":1,"stopped_by":"idle"}` (DW-89).
+- **Diagnosis:** two causes. (1) **No WARN:** a job became due between the moment every worker parked and the tick's final count. Examples are a retry whose jittered delay was short, or a row written by hand during the tick. Its timer is armed and it runs on its own; tick again or wait (from `service/tick.go`, **Not verified** by a run). (2) A worker hit a database error, armed its timer for 30 s later and parked; parked counts as idle. Look for WARN `job claim failed` / `lane timer lookup failed`. Real, for (2): a psql session held `LOCK TABLE jobs IN ACCESS EXCLUSIVE MODE` for 7 s while a due `noop` row waited and a tick ran:
+
+```bash
+LK=$(noop locked '{"v":1,"mode":"done"}' 3)
+qsql -c "BEGIN; LOCK TABLE jobs IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(7); COMMIT;" >/dev/null &
+sleep 0.5; time tick
+```
+```
+{"enqueued":0,"processed":0,"remaining":1,"stopped_by":"idle"}
+
+real	0m6.595s
+```
+```
+{"time":"2026-12-06T13:00:35.953376Z","level":"WARN","msg":"job claim failed","lane":"analysis","err":"store: claim job on lane analysis: timeout: context deadline exceeded"}
+{"time":"2026-12-06T13:00:35.953463Z","level":"WARN","msg":"job claim failed","lane":"analysis","err":"store: claim job on lane analysis: timeout: context deadline exceeded"}
+{"time":"2026-12-06T13:00:35.953403Z","level":"WARN","msg":"job claim failed","lane":"default","err":"store: claim job on lane default: timeout: context deadline exceeded"}
+{"time":"2026-12-06T13:00:35.953533Z","level":"DEBUG","msg":"lane timer armed","lane":"default","next_run_at":"2026-12-06T13:01:05.95353Z"}
+{"time":"2026-12-06T13:00:35.953527Z","level":"DEBUG","msg":"lane timer armed","lane":"analysis","next_run_at":"2026-12-06T13:01:05.953496Z"}
+```
+
+  Every woken worker (the tick wakes both lanes) waited for the lock up to the claim's 5 s bound, failed, and armed now + 30 s. The tick's final count waited for the lock too, so it answered when the lock ended. With no further request, the timer ran the job 30 s later: `{"time":"2026-12-06T13:01:05.962687Z","level":"INFO","msg":"job started","job_id":7,"job_kind":"noop","lane":"default","attempt":1}`. A lock longer than about 10 s would also make the count time out: the tick then answers 500 with ERROR `tick failed` — **Not verified**.
+- **Fix:** none needed if the error was short; otherwise fix the database (lock, outage) — the jobs run within ≈ 30 s after it recovers, or tick.
+
+##### Tick 404, 503, `max_seconds` or slow
+
+- **404** `{"detail":"Not Found"}`: the server started without `INTERNAL_TOKEN` — boot line `internal routes disabled: INTERNAL_TOKEN not set` ([operator endpoints](#operator-endpoints-internaltick-and-internalstats)). 401/429 work as for the webhooks ([Epic 3](#401-detailunauthorized)).
+- **503** `{"detail":"Service Unavailable"}` + INFO `tick refused: shutting down`: the server is in a graceful shutdown; retry after it restarted.
+- **`stopped_by: max_seconds`**: jobs were still running when `TICK_MAX_SECONDS` passed (real example in [operator endpoints](#operator-endpoints-internaltick-and-internalstats)); they finish on their own — check with Q1/Q7 or tick again. **`max_jobs`**: at least `TICK_MAX_JOBS` results were written while some worker was still busy; tick again.
+- **`processed` higher than you expect**: it counts every result written while the tick waited, also from a concurrent tick or a job started earlier (D-355).
+- **Slow**: a tick lasts about `TICK_MAX_SECONDS`, plus the due-check's slot writes (≤ ≈ 15 s each when the database stalls) and the final count (≤ 5 s). A database that stalls at the wrong moment can therefore push the answer past `TICK_MAX_SECONDS` + 15 s (the client sees a dropped connection; the work is durable) and delay a shutdown's 503 (DW-90) — **Not verified**.
+
+##### My article disappeared
+
+- **Symptom:** an article you sent (webhook backfill, test data) is gone: `GET /news/<id>` answers 404 `{"detail":"News not found"}` (DW-86).
+- **Diagnosis:** the housekeeping purge deletes articles **published** more than 30 days ago — by `published_at`, not by when you sent it — with their analyses and theme links. A fresh database runs the purge at its first tick, or at boot when `SCHEDULER_ENABLED=true` (catch-up). Real: an article with `published_at` 40 days back was accepted and readable (`GET /news/d16451f7-…` → 200), then the first tick purged it:
+
+```
+{"time":"2026-12-06T12:58:28.146159Z","level":"INFO","msg":"housekeeping purged","job_id":1,"job_kind":"housekeeping","lane":"default","attempt":1,"request_id":"dbg48-tick-1","purged_themes":0,"purged_news":1,"purged_jobs":0}
+```
+
+  and `GET /news/d16451f7-9184-4d9f-8bc8-9948340e69f6` answered `{"detail":"News not found"}` with 404. Look for `housekeeping purged` with `purged_news` > 0 (`jq -cR 'fromjson? // empty | select(.msg == "housekeeping purged")'`), and preview the next purge with [Q8](#sql-for-the-queue).
+- **Fix:** date test and backfill data **relative to now** (e.g. `date -u -v-2d +%Y-%m-%dT%H:%M:%SZ` on macOS); the 30-day window is the product's retention (D-044), not configurable.
+
+##### Housekeeping dead or slow
+
+- **Symptom:** the `housekeeping` job is `dead`, or its `job finished` line shows a large `duration_ms` (DW-87 a).
+- **Diagnosis:** the purge runs its three `DELETE`s in **one** transaction, unbatched, under the kind's **2-minute** timeout; a timeout rolls back everything, so each retry starts over. Real at today's size: `"duration_ms":3`. Compare `duration_ms` with 120000, and count what is waiting with [Q8](#sql-for-the-queue) (a huge `news` count after a long outage or a bulk backfill of old articles is the risk). A slow purge was **Not verified** (no volume exists).
+- **Fix:** if it ever comes near the timeout, delete the backlog by hand in smaller batches (the predicates of Q8; **Not verified**), then re-queue with Q4; batching in the code is deferred until that is seen (DW-87 a).
+
+##### Goroutine leak
+
+- **Symptom:** memory grows over days; a goroutine dump grows.
+- **Diagnosis:** compare the [inventory](#goroutine-dumps-sigquit-and-delve) at idle before and after a workload; a function whose count grows is the leak. A helper that attaches, counts goroutines by their top user function and detaches (answering `n`):
+
+```bash
+inv() { printf 'goroutines -with user\nexit\nn\n' | dlv attach "$(cat "$WT/ask.pid")" --allow-non-terminal-interactive=true 2>&1 \
+        | grep -E 'Goroutine [0-9]+ - User|goroutines\]' | sed -E 's/.* - User: [^ ]+ ([^ ]+) .*/\1/' | sort | uniq -c; }
+inv; for i in $(seq 1 20); do noop "leak$i" '{"v":1,"mode":"done"}' 3 >/dev/null; tick >/dev/null; sleep 1; done; inv
+```
+
+  Real, on a fresh `ask_walkthrough` (21 jobs succeeded in between: the first tick's housekeeping and the 20 `noop` jobs) — both counts were identical:
+
+```
+   1 [13 goroutines]
+   1 github.com/jackc/pgx/v5/pgxpool.(*Pool).backgroundHealthCheck
+   1 github.com/Suthidakhr/ASK/backend-go/internal/httpapi.Serve
+   2 github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).Run
+   3 github.com/Suthidakhr/ASK/backend-go/internal/jobs.(*Runner).work
+   1 main.serve
+   1 net.(*netFD).accept
+   1 os/signal.NotifyContext.func1
+   1 os/signal.signal_recv
+   2 sync.runtime_SemacquireWaitGroup
+```
+
+  The `sleep 1` matters: the machine routes allow 1 request/s with a burst of 10; in a first attempt without it only 11 of the 20 jobs had run by the second count (the ticks' answers were not captured, so the 429s are inferred). See also [section 6](#goroutine-leaks-and-contextcontext).
+- **Fix:** the leaking goroutine is usually waiting on a channel nobody closes or an I/O call without `ctx`; give it a way to return.
+
+##### Database down at boot
+
+`jobs: boot recovery: …` in `service failed` (exit 1, no listener) when the database is unreachable and `MIGRATE_ON_START=false`: boot recovery is the first query. See [the Epic 2 entry](#the-database-is-down-or-unreachable).
+
+#### Clean up after the reproductions
+
+Stop the scratch server, drop the scratch database, delete the work directory:
+
+```bash
+stopsrv TERM
+docker compose exec -T db dropdb -U ask --force ask_walkthrough
+rm -r "$WT"
+unset DATABASE_URL DATABASE_URL_DIRECT PORT LOG_LEVEL MIGRATE_ON_START SEED_DEMO_DATA SCHEDULER_ENABLED INTERNAL_TOKEN WEBHOOK_TOKEN TICK_MAX_SECONDS ASKDB
+```
+
+The `unset` matters if you keep using this terminal: `make run` reads `.env`, but a variable that `.env` does not set keeps the walkthrough's value (for example `SEED_DEMO_DATA=true` or `SCHEDULER_ENABLED=false`). Closing the terminal does the same.
+
+`--force` (PostgreSQL 13+) closes other connections first. Without it, `dropdb` fails while a server from an earlier, aborted run is still connected; stop that server first or use `--force` (DW-91 c) — the failing case was **Not verified** here. The run of this chapter also dropped `ask_guide48_test` the same way; `docker compose exec -T db psql -U ask -l` then listed only `ask`, `ask_test`, `postgres` and the templates. Leave the compose database running (`docker compose stop db` keeps the data; never `down -v` unless you mean to delete everything).
+
+<!-- Next chapter: Epic 5 — written in the last story of Epic 5 (D-031). -->
